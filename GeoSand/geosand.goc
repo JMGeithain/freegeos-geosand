@@ -227,6 +227,8 @@
     GII_visibility = GIV_DIALOG;
     GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
     HINT_CENTER_CHILDREN_HORIZONTALLY;
+    /* breit genug fuer den ganzen Titel "Info ueber GeoSand" */
+    HINT_MINIMUM_SIZE = { SST_PIXELS | 220, 0, 0 };
 }
 @object GenGlyphClass GSAboutLine1 = { GI_visMoniker = "GeoSand"; }
 @object GenGlyphClass GSAboutLine2 = { GI_visMoniker = "Version 1.0"; }
