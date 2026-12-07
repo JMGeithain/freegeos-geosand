@@ -1,0 +1,43 @@
+GEOSAND 1.0 FöR FREEGEOS
+========================
+
+Ein Bild aus buntem Sand - nach dem Vorbild der iPhone-Spiele
+"Sand Loop" und "Cube Smash". Eimer aus dem Brett aufs Band schicken;
+jeder Eimer saugt den Sand seiner Farbe aus der untersten Reihe des
+Bildes. Ist das Bild leer, ist es geschafft.
+
+INSTALLATION
+  geosand.geo (oder geosandec.geo, die FehlerprÅf-Version) in den
+  Ordner WORLD der FreeGEOS-Installation kopieren, FreeGEOS starten und
+  im GeoManager "GeoSand" îffnen.
+
+REGELN
+  Offene Eimer   (mit ôffnung) haben einen Weg nach oben - anklicken
+  Umgedrehte     kommen erst frei, wenn die Eimer davor weg sind
+  Mauer          versperrt den Weg
+  Eis mit Zahl   taut mit jedem Eimer, der aufs Band geht, um eins
+  n/5            belegte PlÑtze auf dem Band
+  Prozent        so voll ist der Eimer; bei 100 % macht er Platz
+  Haben die fÅnf Eimer auf dem Band nichts mehr zu tun, ist das Band
+  verstopft - dann das Bild nochmal.
+
+TASTEN
+  Mausklick auf Eimer      aufs Band schicken
+  Pfeiltasten              Eimer wÑhlen
+  Leertaste, Eingabe       gewÑhlten Eimer schicken / weiter
+  P, Esc                   Pause
+  F2, R                    Bild von vorn
+  F1                       Hilfe
+
+BILDER
+  1 Herz   2 Sonne   3 Haus   4 Regenschirm   5 Baum   6 Pilz
+  7 Fisch  8 Segelboot   9 Blume   10 Iglu   11 Eisbecher   12 Rakete
+
+MENöS
+  Datei      Info Åber GeoSand
+  Spiel      Bild von vorn, Pause, Bild wÑhlen
+  Optionen   Ton an, 16 Farben / Echtfarben
+
+GEOS.INI  [GeoSand]  Level, Ton, Farben
+
+2026 (c) by Mîllerjaner - Johannes Mîller, Syhra

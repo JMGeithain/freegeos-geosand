@@ -1,0 +1,1523 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   GeoSand 1.0 fuer FreeGEOS
+ *  DATEI:     geosand.goc
+ *
+ *  Ein Bild aus buntem Sand - nach dem Vorbild der iPhone-Spiele
+ *  "Sand Loop" und "Cube Smash": Eimer aus dem Brett aufs Band
+ *  schicken, jeder Eimer saugt den Sand seiner Farbe aus der untersten
+ *  Reihe des Bildes. Der Sand darueber rutscht nach. Sind alle Koerner
+ *  in den Eimern, ist das Bild geschafft. Haben die fuenf Eimer auf dem
+ *  Band nichts mehr zu tun, ist das Band verstopft.
+ *
+ *  Alles liegt in einem Inhalt (GSFieldClass); pro Schritt werden nur
+ *  die geaenderten Koerner und die Rahmen um die Eimer auf dem Band
+ *  neu gemalt.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+@include <Objects/helpCC.goh>
+#include <timer.h>
+#include <string.h>
+#include <input.h>
+#include <initfile.h>
+#include <sound.h>
+
+/***********************************************************************
+ *              Konstanten
+ ***********************************************************************/
+
+#define HELP_FILE   "GeoSand Hilfe"
+#define INI_CAT     "GeoSand"
+
+#define COL_16      0
+#define COL_RGB     1
+
+/* Spielzustand */
+#define ST_PLAY     0
+#define ST_DONE     1           /* Bild geschafft */
+#define ST_OVER     2           /* Band verstopft */
+#define ST_WON      3           /* alle Bilder geschafft */
+
+/* Klaenge */
+#define SND_SEND    0
+#define SND_FULL    1
+#define SND_NOPE    2
+#define SND_DONE    3
+#define SND_FAIL    4
+#define SND_ICE     5
+#define NUM_SND     6
+
+#include "slogic.h"
+@include "slevels.goh"
+
+/* Aufteilung des Fensters (Punkte) */
+#define VIEW_W      576
+#define VIEW_H      376
+#define PIC_X       24          /* Bild 240 x 240 */
+#define PIC_Y       24
+#define PIC_W       (GW * GRAIN)
+#define PIC_H       (GH * GRAIN)
+#define FRAME       8
+#define BAND_T      280         /* Band */
+#define BAND_B      316
+#define BK_T        282         /* Eimer auf dem Band */
+#define BK_H        32
+#define PCT_Y       320         /* Prozent unter dem Eimer */
+#define BK_AREA_T   (PIC_Y + PIC_H)       /* Rahmen um Eimer + Sandstrahl */
+#define BK_AREA_B   336
+#define CLIP_L      (PIC_X - FRAME)
+#define CLIP_R      (PIC_X + PIC_W + FRAME)
+#define HINT_Y      346
+
+#define PANEL_CX    428         /* rechte Seite */
+#define CNT_L       396
+#define CNT_T       58
+#define CNT_R       460
+#define CNT_B       88
+#define CELL        44
+#define BRD_X       318
+#define BRD_Y       104
+#define PANEL_L     308
+#define PANEL_T     96
+#define PANEL_R     548
+#define PANEL_B     372
+
+#define BOX_L       (PIC_X + 4)
+#define BOX_T       (PIC_Y + 66)
+#define BOX_R       (PIC_X + PIC_W - 4)
+#define BOX_B       (PIC_Y + 174)
+
+/* logische Farben: 0..15 Sand (0 = leer), danach Oberflaeche */
+#define CL_EMPTY    0
+#define CL_BG       16
+#define CL_FRAME    17
+#define CL_FRAMED   18
+#define CL_BAND     19
+#define CL_BANDL    20
+#define CL_TEXT     21
+#define CL_PANEL    22
+#define CL_TILE     23
+#define CL_WALL     24
+#define CL_WALLL    25
+#define CL_ICE      26
+#define CL_ICED     27
+#define CL_CNT      28
+#define CL_WHITE    29
+#define CL_CURSOR   30
+#define CL_BOX      31
+#define CL_BOXD     32
+#define CL_BLACK    33
+#define NUM_CL      34
+
+/***********************************************************************
+ *              Klassen
+ ***********************************************************************/
+
+@class GSProcessClass, GenProcessClass;
+    @message void MSG_GS_SOUND(word snd);
+    @message (GEN_BOOLEAN_GROUP_APPLY_MSG) MSG_GS_SET_SOUND;
+@endc;
+
+@class GSContentClass, VisContentClass;
+@endc;
+
+@class GSFieldClass, VisClass;
+    @message void MSG_GS_TICK();
+    @message void MSG_GS_KEY(word character, word flags, word state);
+    @message void MSG_GS_RESTART();
+    @message void MSG_GS_PAUSE();
+    @message void MSG_GS_FOCUS_LOST();
+    @message void MSG_GS_GRAB();
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_GS_SET_LEVEL;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_GS_SET_COLORS;
+@endc;
+
+@classdecl GSProcessClass, neverSaved;
+@classdecl GSContentClass;
+@classdecl GSFieldClass;
+
+/***********************************************************************
+ *              Programmsymbol, Texte
+ ***********************************************************************/
+
+@start AppResource;
+
+@object GenApplicationClass GSApp = {
+    GI_visMoniker = list { @GSTextMoniker, @GSLargeIconMoniker,
+                           @GSSmallIconMoniker, @GSTinyIconMoniker,
+                           @GSMiniIconMoniker };
+    GI_comp = @GSPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @GSPrimary;
+    ATTR_GEN_HELP_FILE = HELP_FILE;
+}
+
+@visMoniker GSTextMoniker = "GeoSand";
+
+@end AppResource;
+
+@start ICONRESOURCE, data;
+@include "sicon.goh"
+@include "slogo.goh"
+@end ICONRESOURCE;
+
+@start StringsUI, data;
+
+/* Alle sichtbaren Texte - im ResEdit uebersetzbar.
+ * \237 = ue, \212 = ae, \232 = oe (oktal, weil goc nach \x9f auch
+ * Hex-Ziffern liest) */
+@chunk char StrLevel[]      = "Bild ";
+@chunk char StrHint[]       = "Klick auf einen offenen Eimer!";
+@chunk char StrBandFull[]   = "Das Band ist voll!";
+@chunk char StrPause[]      = "Pause";
+@chunk char StrPauseKey[]   = "Weiter mit P oder Mausklick";
+@chunk char StrDone[]       = "Geschafft!";
+@chunk char StrNextKey[]    = "Weiter mit der Leertaste";
+@chunk char StrOver[]       = "Nichts geht mehr!";
+@chunk char StrOverFull[]   = "Das Band ist verstopft.";
+@chunk char StrOverIce[]    = "Kein Eimer kommt mehr frei.";
+@chunk char StrAgainKey[]   = "Nochmal mit der Leertaste";
+@chunk char StrWon[]        = "Alle Bilder geschafft!";
+@chunk char StrWonLine[]    = "Du bist ein Sandmeister.";
+@chunk char StrWonKey[]     = "Von vorn mit der Leertaste";
+@chunk char StrBuckets[]    = " Eimer im Brett";
+
+@end StringsUI;
+
+/***********************************************************************
+ *              Oberflaeche
+ ***********************************************************************/
+
+@start Interface;
+
+@object GenPrimaryClass GSPrimary = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @GSFileMenu, @GSGameMenu, @GSOptMenu, @GSView, @GSAboutDialog;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_DISPLAY_NOT_RESIZABLE;
+    ATTR_GEN_DISPLAY_NOT_MAXIMIZABLE;
+    HINT_CENTER_WINDOW;
+    ATTR_GEN_HELP_CONTEXT = "TOC";
+}
+
+/* ---------- Datei (Beenden fuegt die UI selbst an) ---------- */
+
+@object GenInteractionClass GSFileMenu = {
+    GI_comp = @GSInfoTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_FILE_MENU);
+}
+
+@object GenTriggerClass GSInfoTrigger = {
+    GI_visMoniker = 'I', "Info \237ber GeoSand";
+    GTI_destination = @GSAboutDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+/* Info-Fenster wie bei GeoMoorhuhn lite, Rechner, Metronom, GeoBounce */
+@object GenInteractionClass GSAboutDialog = {
+    GI_visMoniker = "Info \237ber GeoSand";
+    GI_comp = @GSAboutLine1, @GSAboutLine2, @GSAboutLogoGlyph,
+              @GSAboutLine4, @GSAboutLine5, @GSAboutOK;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+}
+@object GenGlyphClass GSAboutLine1 = { GI_visMoniker = "GeoSand"; }
+@object GenGlyphClass GSAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass GSAboutLogoGlyph = { GI_visMoniker = list { @MAboutLogo }; }
+@object GenGlyphClass GSAboutLine4 = { GI_visMoniker = "2026 \xa9 by M\x9allerjaner"; }
+@object GenGlyphClass GSAboutLine5 = { GI_visMoniker = "Johannes M\x9aller, Syhra"; }
+@object GenTriggerClass GSAboutOK = {
+    GI_visMoniker = "OK";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* ---------- Spiel ---------- */
+
+@object GenInteractionClass GSGameMenu = {
+    GI_visMoniker = 'S', "Spiel";
+    GI_comp = @GSRestartTrigger, @GSPauseTrigger, @GSLevelMenu;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenTriggerClass GSRestartTrigger = {
+    GI_visMoniker = 'v', "Bild von vorn (F2)";
+    GTI_destination = @GSField;
+    GTI_actionMsg = MSG_GS_RESTART;
+}
+
+@object GenTriggerClass GSPauseTrigger = {
+    GI_visMoniker = 'P', "Pause (P)";
+    GTI_destination = @GSField;
+    GTI_actionMsg = MSG_GS_PAUSE;
+}
+
+@object GenInteractionClass GSLevelMenu = {
+    GI_visMoniker = 'B', "Bild w\212hlen";
+    GI_comp = @GSLevelList;
+    GII_visibility = GIV_POPUP;
+}
+
+/* Kennung = Bild - 1; noch nicht erreichte Bilder sind ausgegraut */
+@object GenItemGroupClass GSLevelList = {
+    GI_comp = @GSL1, @GSL2, @GSL3, @GSL4, @GSL5, @GSL6,
+              @GSL7, @GSL8, @GSL9, @GSL10, @GSL11, @GSL12;
+    GIGI_selection = 0;
+    GIGI_destination = @GSField;
+    GIGI_applyMsg = MSG_GS_SET_LEVEL;
+}
+@object GenItemClass GSL1  = { GI_visMoniker = '1', "1  Herz";        GII_identifier = 0; }
+@object GenItemClass GSL2  = { GI_visMoniker = '2', "2  Sonne";       GII_identifier = 1; }
+@object GenItemClass GSL3  = { GI_visMoniker = '3', "3  Haus";        GII_identifier = 2; }
+@object GenItemClass GSL4  = { GI_visMoniker = '4', "4  Regenschirm"; GII_identifier = 3; }
+@object GenItemClass GSL5  = { GI_visMoniker = '5', "5  Baum";        GII_identifier = 4; }
+@object GenItemClass GSL6  = { GI_visMoniker = '6', "6  Pilz";        GII_identifier = 5; }
+@object GenItemClass GSL7  = { GI_visMoniker = '7', "7  Fisch";       GII_identifier = 6; }
+@object GenItemClass GSL8  = { GI_visMoniker = '8', "8  Segelboot";   GII_identifier = 7; }
+@object GenItemClass GSL9  = { GI_visMoniker = '9', "9  Blume";       GII_identifier = 8; }
+@object GenItemClass GSL10 = { GI_visMoniker = '0', "10 Iglu";        GII_identifier = 9; }
+@object GenItemClass GSL11 = { GI_visMoniker = 'E', "11 Eisbecher";   GII_identifier = 10; }
+@object GenItemClass GSL12 = { GI_visMoniker = 'R', "12 Rakete";      GII_identifier = 11; }
+
+/* ---------- Optionen ---------- */
+
+@object GenInteractionClass GSOptMenu = {
+    GI_visMoniker = 'O', "Optionen";
+    GI_comp = @GSSoundGroup, @GSColorGroup;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenBooleanGroupClass GSSoundGroup = {
+    GI_comp = @GSSoundBool;
+    GBGI_selectedBooleans = 1;
+    GBGI_destination = process;
+    GBGI_applyMsg = MSG_GS_SET_SOUND;
+}
+@object GenBooleanClass GSSoundBool = {
+    GI_visMoniker = 'T', "Ton an";
+    GBI_identifier = 1;
+}
+
+@object GenInteractionClass GSColorGroup = {
+    GI_comp = @GSColorList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenItemGroupClass GSColorList = {
+    GI_comp = @GSCol16, @GSColRGB;
+    GIGI_selection = COL_RGB;
+    GIGI_destination = @GSField;
+    GIGI_applyMsg = MSG_GS_SET_COLORS;
+}
+@object GenItemClass GSCol16 = {
+    GI_visMoniker = 'F', "16 Farben";
+    GII_identifier = COL_16;
+}
+@object GenItemClass GSColRGB = {
+    GI_visMoniker = 'E', "Echtfarben (RGB)";
+    GII_identifier = COL_RGB;
+}
+
+/* ---------- Spielfeld ---------- */
+
+@object GenViewClass GSView = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GVI_content = @GSContent;
+    GVI_attrs = @default | GVA_FOCUSABLE | GVA_SEND_ALL_KBD_CHARS;
+    GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT
+                              | GVDA_NO_SMALLER_THAN_CONTENT;
+    GVI_vertAttrs  = @default | GVDA_NO_LARGER_THAN_CONTENT
+                              | GVDA_NO_SMALLER_THAN_CONTENT;
+    GVI_color = { C_LIGHT_GRAY, 0, 0, 0 };
+    HINT_FIXED_SIZE = { SST_PIXELS | VIEW_W, SST_PIXELS | VIEW_H, 0 };
+    HINT_DEFAULT_FOCUS;
+    HINT_DEFAULT_TARGET;
+}
+
+@end Interface;
+
+@start Content;
+
+@object GSContentClass GSContent = {
+    VCI_comp = @GSField;
+}
+
+@object GSFieldClass GSField = {
+}
+
+@end Content;
+
+/***********************************************************************
+ *              Zustand
+ ***********************************************************************/
+
+static word    sLevel;              /* 0 .. NUM_LEVELS-1 */
+static word    sMaxLevel;           /* hoechstes erreichtes Bild */
+static byte    sState = ST_PLAY;
+static Boolean sPaused;
+static byte    sRgb = 1;
+static byte    sSound = 1;
+static Boolean sOverFull;           /* verstopft (sonst: kein Eimer frei) */
+
+static Boolean sTimerPending;
+static TimerHandle sTimer;
+static word    sTimerId;
+static dword   sLast;
+static word    sAcc;                /* Ticks fuer den naechsten Schritt */
+
+static byte    sCurR, sCurC;        /* Tastatur-Auswahl im Brett */
+static Boolean sCurShown;
+static byte    sFlash;              /* "Band voll" zeigen (Schritte) */
+
+/* zuletzt gezeichnet */
+static byte    shown[GH][GW];
+static sword   drawnX[SLOTS];
+static Boolean drawnHad[SLOTS];
+static byte    drawnBusy;
+
+static GStateHandle curGs;
+static sword   orgX, orgY;
+
+/* Klang (Prozess-Thread) */
+static MemHandle hSnd[NUM_SND];
+
+#define STR(o)  ((char *) LMemDeref(o))
+
+/***********************************************************************
+ *              Klang
+ ***********************************************************************/
+
+static const word sndSend[] = {
+    ChangeEnvelope(0, IP_WOODBLOCK, IT_STANDARD_TABLE),
+    VoiceOn(0, MIDDLE_G, DYNAMIC_MF), DeltaTick(3), VoiceOff(0),
+    VoiceOn(0, HIGH_C, DYNAMIC_MF), DeltaTick(4), VoiceOff(0),
+    General(GE_END_OF_SONG)
+};
+static const word sndFull[] = {
+    ChangeEnvelope(0, IP_TINKLE_BELL, IT_STANDARD_TABLE),
+    VoiceOn(0, HIGH_E, DYNAMIC_F), DeltaTick(5), VoiceOff(0),
+    VoiceOn(0, HIGH_B, DYNAMIC_F), DeltaTick(10), VoiceOff(0),
+    General(GE_END_OF_SONG)
+};
+static const word sndNope[] = {
+    ChangeEnvelope(0, IP_LEAD_SQUARE, IT_STANDARD_TABLE),
+    VoiceOn(0, LOW_A, DYNAMIC_MF), DeltaTick(5), VoiceOff(0),
+    General(GE_END_OF_SONG)
+};
+static const word sndDone[] = {
+    ChangeEnvelope(0, IP_LEAD_SQUARE, IT_STANDARD_TABLE),
+    VoiceOn(0, MIDDLE_C, DYNAMIC_F), DeltaTick(6), VoiceOff(0),
+    VoiceOn(0, MIDDLE_E, DYNAMIC_F), DeltaTick(6), VoiceOff(0),
+    VoiceOn(0, MIDDLE_G, DYNAMIC_F), DeltaTick(6), VoiceOff(0),
+    VoiceOn(0, HIGH_C, DYNAMIC_F), DeltaTick(10), VoiceOff(0),
+    Rest(4),
+    VoiceOn(0, MIDDLE_G, DYNAMIC_F), DeltaTick(6), VoiceOff(0),
+    VoiceOn(0, HIGH_C, DYNAMIC_F), DeltaTick(24), VoiceOff(0),
+    General(GE_END_OF_SONG)
+};
+static const word sndFail[] = {
+    ChangeEnvelope(0, IP_LEAD_SQUARE, IT_STANDARD_TABLE),
+    VoiceOn(0, MIDDLE_E, DYNAMIC_F), DeltaTick(6), VoiceOff(0),
+    VoiceOn(0, MIDDLE_C, DYNAMIC_F), DeltaTick(6), VoiceOff(0),
+    VoiceOn(0, LOW_A, DYNAMIC_F), DeltaTick(6), VoiceOff(0),
+    VoiceOn(0, LOW_E, DYNAMIC_F), DeltaTick(16), VoiceOff(0),
+    General(GE_END_OF_SONG)
+};
+static const word sndIce[] = {
+    ChangeEnvelope(0, IP_TINKLE_BELL, IT_STANDARD_TABLE),
+    VoiceOn(0, HIGH_G, DYNAMIC_MF), DeltaTick(3), VoiceOff(0),
+    VoiceOn(0, HIGH_E, DYNAMIC_MF), DeltaTick(3), VoiceOff(0),
+    VoiceOn(0, HIGH_C * 2, DYNAMIC_MF), DeltaTick(8), VoiceOff(0),
+    General(GE_END_OF_SONG)
+};
+
+static const word * const sndTab[NUM_SND] = {
+    sndSend, sndFull, sndNope, sndDone, sndFail, sndIce
+};
+
+static void
+SoundInit(void)
+{
+    word i;
+    for (i = 0; i < NUM_SND; i++) {
+        if (SoundAllocMusic(sndTab[i], 1, &hSnd[i]) != SOUND_ERROR_NO_ERRORS) {
+            hSnd[i] = NullHandle;
+        }
+    }
+}
+
+static void
+SoundExit(void)
+{
+    word i;
+    for (i = 0; i < NUM_SND; i++) {
+        if (hSnd[i]) {
+            SoundStopMusic(hSnd[i]);
+            SoundFreeMusic(hSnd[i]);
+            hSnd[i] = NullHandle;
+        }
+    }
+}
+
+static void
+PlaySnd(word snd)
+{
+    word i;
+    if (!sSound || snd >= NUM_SND || !hSnd[snd]) return;
+    for (i = 0; i < NUM_SND; i++) {
+        if (hSnd[i]) SoundStopMusic(hSnd[i]);      /* nur eine Stimme */
+    }
+    SoundPlayMusic(hSnd[snd], SP_GAME, 8, EOSF_UNLOCK);
+}
+
+/***********************************************************************
+ *              Prozess: Start, Ende, Einstellungen
+ ***********************************************************************/
+
+@method GSProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    DisplayScheme ds;
+    byte          dc;
+    word          w;
+    Boolean       colKnown;
+
+    MemLock(OptrToHandle(@StrLevel));       /* Texte fuer die ganze Laufzeit */
+    MemLock(OptrToHandle(@Level1));         /* Bilder und ihre Namen */
+    MemLock(OptrToHandle(@Level12));
+    if (!InitFileReadInteger(INI_CAT, "Level", &w) && w < NUM_LEVELS) sMaxLevel = w;
+    if (!InitFileReadInteger(INI_CAT, "Ton", &w)) sSound = (w != 0);
+    colKnown = !InitFileReadInteger(INI_CAT, "Farben", &w);
+    if (colKnown) sRgb = (w != 0);
+    SoundInit();
+
+    @callsuper();
+
+    /* Bei 16 Farben (oder weniger) gleich "16 Farben" waehlen */
+    if (!colKnown) {
+        @call GSApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
+        dc = (ds.DS_displayType & DT_DISP_CLASS) >> DT_DISP_CLASS_OFFSET;
+        if (dc != DC_COLOR_8 && dc != DC_GRAY_8 && dc != DC_CF_RGB) sRgb = 0;
+    }
+    @call GSColorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+                                    sRgb ? COL_RGB : COL_16, FALSE);
+    @call GSSoundGroup::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sSound ? 1 : 0, 0);
+    @send GSField::MSG_GS_SET_LEVEL(sMaxLevel, 0, 0);
+}
+
+@method GSProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
+{
+    if (sTimerPending) {
+        TimerStop(sTimer, sTimerId);
+        sTimerPending = FALSE;
+    }
+    SoundExit();
+    InitFileWriteInteger(INI_CAT, "Level", sMaxLevel);
+    InitFileWriteInteger(INI_CAT, "Ton", sSound);
+    InitFileWriteInteger(INI_CAT, "Farben", sRgb);
+    InitFileCommit();
+    MemUnlock(OptrToHandle(@Level12));
+    MemUnlock(OptrToHandle(@Level1));
+    MemUnlock(OptrToHandle(@StrLevel));
+    return @callsuper();
+}
+
+@method GSProcessClass, MSG_GS_SOUND
+{
+    PlaySnd(snd);
+}
+
+@method GSProcessClass, MSG_GS_SET_SOUND
+{
+    sSound = (selectedBooleans & 1) ? 1 : 0;
+}
+
+/***********************************************************************
+ *              Inhalt: Tastatur an das Spielfeld
+ ***********************************************************************/
+
+@method GSContentClass, MSG_META_KBD_CHAR
+{
+    if (!(flags & CF_STATE_KEY) &&
+        !((flags >> 8) & (SS_LALT | SS_RALT | SS_LCTRL | SS_RCTRL))) {
+        @call GSField::MSG_GS_KEY(character, flags, state);
+        return;
+    }
+    @callsuper();
+}
+
+/* Fenster verliert den Fokus: Spiel anhalten */
+@method GSContentClass, MSG_META_LOST_SYS_FOCUS_EXCL
+{
+    @callsuper();
+    @send GSField::MSG_GS_FOCUS_LOST();
+}
+
+/***********************************************************************
+ *              Zeichnen
+ ***********************************************************************/
+
+#pragma code_seg("DrawCode")
+
+/* Index (16 Farben), R, G, B */
+static const byte colTab[NUM_CL][4] = {
+    {  8, 0x4A, 0x4C, 0x56 },   /* leer (Sand weg) */
+    { 14, 0xFF, 0xEC, 0x1C },   /* Y gelb */
+    { 10, 0x2C, 0xE0, 0x30 },   /* G gruen */
+    { 11, 0x14, 0xE4, 0xF6 },   /* C tuerkis */
+    {  5, 0xA2, 0x22, 0xE6 },   /* P lila */
+    { 15, 0xF8, 0xEE, 0xD4 },   /* W creme */
+    { 12, 0xEE, 0x30, 0x30 },   /* R rot */
+    {  9, 0x34, 0x64, 0xF0 },   /* B blau */
+    {  6, 0xFF, 0x90, 0x14 },   /* O orange */
+    { 13, 0xFF, 0x84, 0xD2 },   /* K rosa */
+    {  4, 0x92, 0x52, 0x20 },   /* N braun */
+    {  7, 0xB4, 0xB4, 0xBC },   /* S grau */
+    {  2, 0x12, 0x90, 0x32 },   /* D dunkelgruen */
+    {  0, 0x22, 0x22, 0x2A },   /* X schwarz */
+    {  1, 0x14, 0x24, 0xA0 },   /* T dunkelblau */
+    {  3, 0x00, 0xA0, 0xA4 },   /* E dunkeltuerkis */
+    {  7, 0xBC, 0xE4, 0xFC },   /* Hintergrund */
+    { 15, 0xF2, 0xF5, 0xFA },   /* Rahmen */
+    {  8, 0x80, 0x88, 0xA0 },   /* Rahmen Kante */
+    {  8, 0x5C, 0x64, 0x84 },   /* Band */
+    {  7, 0xA8, 0xB0, 0xC8 },   /* Band Schiene */
+    {  0, 0x22, 0x2A, 0x40 },   /* Schrift */
+    {  9, 0x7C, 0x90, 0xC0 },   /* Brett Grund */
+    { 15, 0xDA, 0xE4, 0xF6 },   /* Brett Feld */
+    {  8, 0x68, 0x78, 0xA8 },   /* Mauer */
+    {  7, 0x9C, 0xAC, 0xD8 },   /* Mauer Licht */
+    { 11, 0xA8, 0xE8, 0xFF },   /* Eis */
+    {  1, 0x24, 0x7C, 0xC8 },   /* Eis Kante */
+    {  8, 0x48, 0x58, 0x78 },   /* Zaehler */
+    { 15, 0xFF, 0xFF, 0xFF },   /* weiss */
+    { 14, 0xFF, 0xD8, 0x00 },   /* Tastatur-Auswahl */
+    { 15, 0xFF, 0xFA, 0xE8 },   /* Kasten */
+    {  4, 0xC0, 0x50, 0x10 },   /* Kasten Rand */
+    {  0, 0x00, 0x00, 0x00 },   /* schwarz */
+};
+
+/* dunkle Schattierung der 16-Farben-Indizes (Eimer-Innenseite) */
+static const byte darkIdx[16] = { 8, 0, 0, 0, 0, 0, 4, 8, 0, 1, 2, 3, 4, 5, 6, 7 };
+
+static void
+SetCol(byte c, word what, sword shade)
+{
+    word r, g, b;
+    if (sRgb) {
+        r = colTab[c][1];
+        g = colTab[c][2];
+        b = colTab[c][3];
+        if (shade < 0) {
+            r = r * (word) (16 + shade) / 16;
+            g = g * (word) (16 + shade) / 16;
+            b = b * (word) (16 + shade) / 16;
+        } else if (shade > 0) {
+            r += (255 - r) * (word) shade / 16;
+            g += (255 - g) * (word) shade / 16;
+            b += (255 - b) * (word) shade / 16;
+        }
+        if (what == 0) GrSetAreaColor(curGs, CF_RGB, (byte) r, (byte) g, (byte) b);
+        else if (what == 1) GrSetLineColor(curGs, CF_RGB, (byte) r, (byte) g, (byte) b);
+        else GrSetTextColor(curGs, CF_RGB, (byte) r, (byte) g, (byte) b);
+    } else {
+        r = colTab[c][0];
+        if (shade <= -6) r = darkIdx[r];
+        if (what == 0) GrSetAreaColor(curGs, CF_INDEX, (byte) r, 0, 0);
+        else if (what == 1) GrSetLineColor(curGs, CF_INDEX, (byte) r, 0, 0);
+        else GrSetTextColor(curGs, CF_INDEX, (byte) r, 0, 0);
+    }
+}
+
+#define GArea(c)        SetCol((c), 0, 0)
+#define GLine(c)        SetCol((c), 1, 0)
+#define GText(c)        SetCol((c), 2, 0)
+
+static void
+Font(word size, Boolean bold)
+{
+    GrSetFont(curGs, FID_DTC_URW_SANS, MakeWWFixed(size));
+    if (bold) GrSetTextStyle(curGs, TS_BOLD, 0);
+    else GrSetTextStyle(curGs, 0, TS_BOLD);
+}
+
+static word
+UtoA(word v, char *buf)
+{
+    char t[6];
+    word n = 0, i;
+    do {
+        t[n++] = (char) ('0' + v % 10);
+        v /= 10;
+    } while (v);
+    for (i = 0; i < n; i++) buf[i] = t[n - 1 - i];
+    buf[n] = 0;
+    return n;
+}
+
+static void
+TextCentered(sword cx, sword y, const char *s, word len)
+{
+    word w = GrTextWidth(curGs, s, len);
+    GrDrawText(curGs, cx - (sword) (w / 2), y, s, len);
+}
+
+/* n-tes Feld aus "a|b|c" */
+static const char *
+Field(const char *s, word n, word *len)
+{
+    while (n && *s) {
+        if (*s++ == '|') n--;
+    }
+    *len = 0;
+    while (s[*len] && s[*len] != '|') (*len)++;
+    return s;
+}
+
+#define OVERLAP(l1, t1, r1, b1, l2, t2, r2, b2) \
+    ((l1) < (r2) && (l2) < (r1) && (t1) < (b2) && (t2) < (b1))
+
+/* ---------- Sand ---------- */
+
+/* Koerner haben je nach Lage eine leicht andere Toenung (nur RGB) */
+static sword
+Speckle(word x, word y)
+{
+    word h = (x * 7 + y * 13 + ((x * y) >> 2)) & 7;
+    return (h == 0) ? -3 : (h == 5) ? 3 : 0;
+}
+
+static void
+GrainAt(word x, word y, byte v)
+{
+    sword px = PIC_X + (sword) x * GRAIN, py = PIC_Y + (sword) y * GRAIN;
+    SetCol(v, 0, v ? Speckle(x, y) : 0);
+    GrFillRect(curGs, px, py, px + GRAIN, py + GRAIN);
+}
+
+/* Koerner im Rechteck (Bildpunkte) zeichnen */
+static void
+PaintGrains(sword l, sword t, sword r, sword b)
+{
+    sword x0 = (l - PIC_X) / GRAIN, x1 = (r - 1 - PIC_X) / GRAIN;
+    sword y0 = (t - PIC_Y) / GRAIN, y1 = (b - 1 - PIC_Y) / GRAIN;
+    sword x, y, run;
+    byte  v;
+
+    if (l < PIC_X) x0 = 0;
+    if (t < PIC_Y) y0 = 0;
+    if (x1 >= GW) x1 = GW - 1;
+    if (y1 >= GH) y1 = GH - 1;
+    for (y = y0; y <= y1; y++) {
+        x = x0;
+        while (x <= x1) {
+            v = gGrid[y][x];
+            shown[y][x] = v;
+            if (sRgb && v) {
+                GrainAt((word) x, (word) y, v);
+                x++;
+                continue;
+            }
+            /* gleiche Farbe am Stueck */
+            run = x + 1;
+            while (run <= x1 && gGrid[y][run] == v) {
+                shown[y][run] = v;
+                run++;
+            }
+            GArea(v);
+            GrFillRect(curGs, PIC_X + x * GRAIN, PIC_Y + y * GRAIN,
+                       PIC_X + run * GRAIN, PIC_Y + (y + 1) * GRAIN);
+            x = run;
+        }
+    }
+}
+
+/* ---------- Eimer ---------- */
+
+/* Eimer von der Seite (auf dem Band): Rand oben, Fuellstand innen */
+static void
+BucketSide(sword x, sword y, byte col, word fill, word cap)
+{
+    Point p[4];
+    sword h;
+
+    p[0].P_x = x + 2;  p[0].P_y = y + 8;
+    p[1].P_x = x + 30; p[1].P_y = y + 8;
+    p[2].P_x = x + 26; p[2].P_y = y + 31;
+    p[3].P_x = x + 6;  p[3].P_y = y + 31;
+    GArea(col);
+    GrFillPolygon(curGs, ODD_EVEN, p, 4);
+    SetCol(col, 1, -8);
+    GrDrawPolygon(curGs, p, 4);
+    /* Glanz */
+    SetCol(col, 0, 6);
+    GrFillRect(curGs, x + 7, y + 12, x + 10, y + 27);
+    /* Rand und Oeffnung */
+    GArea(col);
+    GrFillEllipse(curGs, x, y + 2, x + 32, y + 15);
+    SetCol(col, 0, -8);
+    GrFillEllipse(curGs, x + 4, y + 4, x + 28, y + 13);
+    /* Sand im Eimer */
+    if (fill && cap) {
+        h = (sword) ((dword) fill * 10 / cap);
+        if (h > 0) {
+            GArea(col);
+            GrFillEllipse(curGs, x + 15 - h, y + 8 - h / 3, x + 17 + h, y + 12);
+        }
+    }
+    SetCol(col, 1, -8);
+    GrDrawEllipse(curGs, x, y + 2, x + 31, y + 14);
+}
+
+/* Eimer im Brett. open: von oben gesehen (Oeffnung), sonst umgedreht */
+static void
+BucketTop(sword x, sword y, byte col, Boolean open)
+{
+    if (open) {
+        SetCol(col, 0, -9);
+        GrFillEllipse(curGs, x + 4, y + 4, x + 40, y + 40);
+        GArea(col);
+        GrFillEllipse(curGs, x + 3, y + 3, x + 38, y + 38);
+        SetCol(col, 0, -7);
+        GrFillEllipse(curGs, x + 9, y + 9, x + 32, y + 32);
+        SetCol(col, 0, -11);
+        GrFillEllipse(curGs, x + 12, y + 14, x + 30, y + 32);
+        GLine(CL_BLACK);
+        GrDrawEllipse(curGs, x + 3, y + 3, x + 37, y + 37);
+    } else {
+        /* Boden oben, gewoelbt: Kuppel mit Henkel-Ansatz */
+        SetCol(col, 0, -9);
+        GrFillRoundRect(curGs, x + 4, y + 8, x + 40, y + 40, 10);
+        GArea(col);
+        GrFillRoundRect(curGs, x + 4, y + 6, x + 38, y + 37, 10);
+        SetCol(col, 0, -5);
+        GrFillRect(curGs, x + 4, y + 26, x + 38, y + 37);
+        GArea(col);
+        GrFillEllipse(curGs, x + 4, y + 20, x + 38, y + 32);
+        SetCol(col, 0, 7);
+        GrFillEllipse(curGs, x + 10, y + 9, x + 20, y + 15);
+        SetCol(col, 1, -9);
+        GrDrawRoundRect(curGs, x + 4, y + 6, x + 37, y + 36, 10);
+    }
+}
+
+static void
+IceAt(sword x, sword y, byte n)
+{
+    char buf[4];
+    word len;
+
+    GArea(CL_ICED);
+    GrFillRoundRect(curGs, x + 1, y + 1, x + CELL - 1, y + CELL - 1, 8);
+    GArea(CL_ICE);
+    GrFillRoundRect(curGs, x + 3, y + 3, x + CELL - 3, y + CELL - 3, 7);
+    GLine(CL_WHITE);
+    GrDrawLine(curGs, x + 8, y + 10, x + 16, y + 6);
+    GrDrawLine(curGs, x + 30, y + 36, x + 37, y + 30);
+    len = UtoA(n, buf);
+    Font(18, TRUE);
+    GText(CL_ICED);
+    TextCentered(x + CELL / 2 + 1, y + 10, buf, len);
+    GText(CL_WHITE);
+    TextCentered(x + CELL / 2, y + 9, buf, len);
+}
+
+/* ---------- Band ---------- */
+
+static void
+PaintBand(sword l, sword t, sword r, sword b)
+{
+    byte  i;
+    sword x, sx;
+    word  pct, len;
+    char  buf[6];
+
+    if (!OVERLAP(l, t, r, b, CLIP_L, BK_AREA_T, CLIP_R, BK_AREA_B)) return;
+    GrSaveState(curGs);
+    GrSetClipRect(curGs, PCT_INTERSECTION, CLIP_L, BK_AREA_T, CLIP_R, BK_AREA_B);
+    GArea(CL_BANDL);
+    GrFillRect(curGs, CLIP_L, BAND_T - 2, CLIP_R, BAND_B + 2);
+    GArea(CL_BAND);
+    GrFillRect(curGs, CLIP_L, BAND_T, CLIP_R, BAND_B);
+    Font(10, TRUE);
+    for (i = 0; i < SLOTS; i++) {
+        if (!sColor[i]) continue;
+        x = PIC_X + SlotX(i);
+        if (!OVERLAP(l, t, r, b, x - 2, BK_AREA_T, x + BK_W + 2, BK_AREA_B)) continue;
+        if (sStream[i] >= 0) {                  /* Sand rieselt */
+            sx = PIC_X + sStream[i] * GRAIN;
+            GArea(sColor[i]);
+            GrFillRect(curGs, sx, PIC_Y + PIC_H, sx + 3, BK_T + 8);
+            GrFillRect(curGs, sx + 1, BK_T + 4, sx + 4, BK_T + 10);
+        }
+        BucketSide(x, BK_T, sColor[i], sFill[i], sCap[i]);
+        pct = (word) ((dword) sFill[i] * 100 / sCap[i]);
+        len = UtoA(pct, buf);
+        buf[len++] = '%';
+        GText(CL_TEXT);
+        TextCentered(x + BK_W / 2, PCT_Y, buf, len);
+    }
+    GrRestoreState(curGs);
+}
+
+/* ---------- rechte Seite ---------- */
+
+static void
+PaintHeader(void)
+{
+    char        buf[60];
+    word        n, len;
+    const char *p;
+
+    strcpy(buf, STR(@StrLevel));
+    n = strlen(buf);
+    n += UtoA(sLevel + 1, buf + n);
+    Font(20, TRUE);
+    GText(CL_BOXD);
+    TextCentered(PANEL_CX, 8, buf, n);
+    p = Field(STR(@StrLevelNames), sLevel, &len);
+    if (len > 30) len = 30;
+    Font(13, TRUE);
+    GText(CL_TEXT);
+    TextCentered(PANEL_CX, 34, p, len);
+}
+
+static void
+PaintCounter(void)
+{
+    char buf[8];
+    word n;
+
+    GArea(CL_FRAMED);
+    GrFillRoundRect(curGs, CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3, 7);
+    GArea(sFlash ? CL_BOXD : CL_CNT);
+    GrFillRoundRect(curGs, CNT_L, CNT_T, CNT_R, CNT_B, 5);
+    n = UtoA(sBusy, buf);
+    buf[n++] = '/';
+    n += UtoA(SLOTS, buf + n);
+    Font(18, TRUE);
+    GText(CL_WHITE);
+    TextCentered((CNT_L + CNT_R) / 2, CNT_T + 4, buf, n);
+}
+
+static void
+PaintCell(byte r, byte c)
+{
+    sword x = BRD_X + c * CELL, y = BRD_Y + r * CELL;
+
+    GArea(CL_PANEL);
+    GrFillRect(curGs, x, y, x + CELL, y + CELL);
+    if (r >= gRows) return;
+    if (bWall[r][c]) {
+        GArea(CL_WALL);
+        GrFillRoundRect(curGs, x + 1, y + 1, x + CELL - 1, y + CELL - 1, 4);
+        GArea(CL_WALLL);
+        GrFillRect(curGs, x + 3, y + 3, x + CELL - 3, y + 6);
+    } else {
+        GArea(CL_TILE);
+        GrFillRoundRect(curGs, x + 1, y + 1, x + CELL - 1, y + CELL - 1, 5);
+        if (bIce[r][c]) IceAt(x, y, bIce[r][c]);
+        else if (bColor[r][c]) BucketTop(x, y, bColor[r][c], bOpen[r][c]);
+    }
+    if (sCurShown && r == sCurR && c == sCurC) {
+        GLine(CL_CURSOR);
+        GrSetLineWidth(curGs, MakeWWFixed(3));
+        GrDrawRoundRect(curGs, x + 2, y + 2, x + CELL - 2, y + CELL - 2, 6);
+        GrSetLineWidth(curGs, MakeWWFixed(1));
+    }
+}
+
+static void
+PaintBoard(sword l, sword t, sword r, sword b)
+{
+    byte rr, c;
+
+    GArea(CL_PANEL);
+    GrFillRoundRect(curGs, PANEL_L, PANEL_T, PANEL_R, PANEL_B, 8);
+    for (rr = 0; rr < BROWS; rr++) {
+        for (c = 0; c < BCOLS; c++) {
+            sword x = BRD_X + c * CELL, y = BRD_Y + rr * CELL;
+            if (OVERLAP(l, t, r, b, x, y, x + CELL, y + CELL)) PaintCell(rr, c);
+        }
+    }
+}
+
+/* ---------- Kasten ---------- */
+
+static Boolean
+BoxWanted(void)
+{
+    return (sPaused || sState != ST_PLAY);
+}
+
+static void
+PaintBox(void)
+{
+    const char *s1, *s2 = 0, *s3;
+    sword       cx = (BOX_L + BOX_R) / 2;
+
+    if (sPaused) {
+        s1 = STR(@StrPause);
+        s3 = STR(@StrPauseKey);
+    } else if (sState == ST_DONE) {
+        s1 = STR(@StrDone);
+        s3 = STR(@StrNextKey);
+    } else if (sState == ST_WON) {
+        s1 = STR(@StrWon);
+        s2 = STR(@StrWonLine);
+        s3 = STR(@StrWonKey);
+    } else {
+        s1 = STR(@StrOver);
+        s2 = sOverFull ? STR(@StrOverFull) : STR(@StrOverIce);
+        s3 = STR(@StrAgainKey);
+    }
+    GArea(CL_BOXD);
+    GrFillRoundRect(curGs, BOX_L, BOX_T, BOX_R, BOX_B, 10);
+    GArea(CL_BOX);
+    GrFillRoundRect(curGs, BOX_L + 3, BOX_T + 3, BOX_R - 3, BOX_B - 3, 8);
+    Font(18, TRUE);
+    GText(CL_BOXD);
+    TextCentered(cx, BOX_T + 14, s1, strlen(s1));
+    GText(CL_TEXT);
+    if (s2) {
+        Font(12, TRUE);
+        TextCentered(cx, BOX_T + 44, s2, strlen(s2));
+    }
+    Font(11, FALSE);
+    TextCentered(cx, BOX_T + 74, s3, strlen(s3));
+}
+
+/* ---------- alles in einem Rechteck ---------- */
+
+static void
+PaintRect(sword l, sword t, sword r, sword b)
+{
+    const char *s;
+
+    GArea(CL_BG);
+    GrFillRect(curGs, l, t, r, b);
+    /* Bild mit Rahmen */
+    if (OVERLAP(l, t, r, b, PIC_X - FRAME, PIC_Y - FRAME,
+                PIC_X + PIC_W + FRAME, PIC_Y + PIC_H + FRAME)) {
+        GArea(CL_FRAMED);
+        GrFillRoundRect(curGs, PIC_X - FRAME, PIC_Y - FRAME,
+                        PIC_X + PIC_W + FRAME, PIC_Y + PIC_H + FRAME, 8);
+        GArea(CL_FRAME);
+        GrFillRoundRect(curGs, PIC_X - FRAME + 2, PIC_Y - FRAME + 2,
+                        PIC_X + PIC_W + FRAME - 2, PIC_Y + PIC_H + FRAME - 2, 6);
+        if (OVERLAP(l, t, r, b, PIC_X, PIC_Y, PIC_X + PIC_W, PIC_Y + PIC_H)) {
+            PaintGrains(l > PIC_X ? l : PIC_X, t > PIC_Y ? t : PIC_Y,
+                        r < PIC_X + PIC_W ? r : PIC_X + PIC_W,
+                        b < PIC_Y + PIC_H ? b : PIC_Y + PIC_H);
+        }
+    }
+    PaintBand(l, t, r, b);
+    /* Hinweis unten links */
+    if (OVERLAP(l, t, r, b, 0, HINT_Y - 2, PANEL_L, VIEW_H)) {
+        s = (sFlash) ? STR(@StrBandFull) : STR(@StrHint);
+        Font(12, TRUE);
+        GText(sFlash ? CL_BOXD : CL_TEXT);
+        TextCentered(PIC_X + PIC_W / 2, HINT_Y, s, strlen(s));
+    }
+    /* rechte Seite */
+    if (OVERLAP(l, t, r, b, PANEL_L, 0, VIEW_W, 52)) PaintHeader();
+    if (OVERLAP(l, t, r, b, CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3)) PaintCounter();
+    if (OVERLAP(l, t, r, b, PANEL_L, PANEL_T, PANEL_R, PANEL_B)) PaintBoard(l, t, r, b);
+    if (BoxWanted() && OVERLAP(l, t, r, b, BOX_L, BOX_T, BOX_R, BOX_B)) PaintBox();
+}
+
+/* Rechteck neu zeichnen, mit Clip */
+static void
+RedrawRect(sword l, sword t, sword r, sword b)
+{
+    GrSaveState(curGs);
+    GrSetClipRect(curGs, PCT_REPLACE, l, t, r, b);
+    PaintRect(l, t, r, b);
+    GrRestoreState(curGs);
+}
+
+/* Direkt zeichnen (ausserhalb von MSG_VIS_DRAW) */
+static Boolean
+BeginDirect(void)
+{
+    curGs = @call GSField::MSG_VIS_VUP_CREATE_GSTATE();
+    if (!curGs) return FALSE;
+    GrApplyTranslation(curGs, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    return TRUE;
+}
+
+static void
+EndDirect(void)
+{
+    GrDestroyState(curGs);
+    curGs = NullHandle;
+}
+
+static void
+RememberBand(void)
+{
+    byte i;
+    for (i = 0; i < SLOTS; i++) {
+        drawnHad[i] = (sColor[i] != 0);
+        drawnX[i] = PIC_X + SlotX(i);
+    }
+    drawnBusy = sBusy;
+}
+
+/* Alles neu */
+static void
+RedrawAll(void)
+{
+    if (BeginDirect()) {
+        RedrawRect(0, 0, VIEW_W, VIEW_H);
+        EndDirect();
+    }
+    RememberBand();
+}
+
+/* Nach einem Schritt: geaenderte Koerner, bewegte Eimer, Zaehler */
+static void
+RedrawStep(void)
+{
+    word  x, y;
+    byte  i, v;
+    sword ox, nx, l, r;
+
+    if (!BeginDirect()) return;
+    for (y = 0; y < GH; y++) {
+        for (x = 0; x < GW; x++) {
+            v = gGrid[y][x];
+            if (v != shown[y][x]) {
+                shown[y][x] = v;
+                GrainAt(x, y, v);
+            }
+        }
+    }
+    for (i = 0; i < SLOTS; i++) {
+        if (!drawnHad[i] && !sColor[i]) continue;
+        ox = drawnX[i];
+        nx = PIC_X + SlotX(i);
+        if (drawnHad[i] && sColor[i] && nx >= ox && nx - ox < 8) {
+            l = ox - 2;
+            r = nx + BK_W + 2;
+            RedrawRect(l, BK_AREA_T, r, BK_AREA_B);
+        } else {
+            if (drawnHad[i]) RedrawRect(ox - 2, BK_AREA_T, ox + BK_W + 2, BK_AREA_B);
+            if (sColor[i]) RedrawRect(nx - 2, BK_AREA_T, nx + BK_W + 2, BK_AREA_B);
+        }
+    }
+    if (drawnBusy != sBusy) RedrawRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
+    EndDirect();
+    RememberBand();
+}
+
+static void
+RedrawBoard(void)
+{
+    if (BeginDirect()) {
+        RedrawRect(PANEL_L, PANEL_T, PANEL_R, PANEL_B);
+        RedrawRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
+        EndDirect();
+    }
+    drawnBusy = sBusy;
+}
+
+static void
+RedrawCell(byte r, byte c)
+{
+    sword x = BRD_X + c * CELL, y = BRD_Y + r * CELL;
+    if (BeginDirect()) {
+        RedrawRect(x, y, x + CELL, y + CELL);
+        EndDirect();
+    }
+}
+
+static void
+RedrawHint(void)
+{
+    if (BeginDirect()) {
+        RedrawRect(0, HINT_Y - 2, PANEL_L - 4, VIEW_H);
+        RedrawRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
+        EndDirect();
+    }
+}
+
+static void
+RedrawBox(void)
+{
+    if (BeginDirect()) {
+        RedrawRect(BOX_L, BOX_T, BOX_R, BOX_B);
+        EndDirect();
+    }
+}
+
+#pragma code_seg()
+
+/***********************************************************************
+ *              Ablauf
+ ***********************************************************************/
+
+static void
+ArmTimer(void)
+{
+    if (!sTimerPending) {
+        sTimerPending = TRUE;
+        sTimer = TimerStart(TIMER_EVENT_ONE_SHOT, @GSField, 2,
+                            MSG_GS_TICK, 0, &sTimerId);
+    }
+}
+
+static void
+Snd(word snd)
+{
+    @send process::MSG_GS_SOUND(snd);
+}
+
+static void
+UpdateLevelMenu(void)
+{
+    optr items[12], o;
+    word i;
+
+    items[0] = @GSL1;  items[1] = @GSL2;   items[2] = @GSL3;   items[3] = @GSL4;
+    items[4] = @GSL5;  items[5] = @GSL6;   items[6] = @GSL7;   items[7] = @GSL8;
+    items[8] = @GSL9;  items[9] = @GSL10;  items[10] = @GSL11; items[11] = @GSL12;
+    for (i = 0; i < 12; i++) {
+        o = items[i];
+        if (i < NUM_LEVELS && i <= sMaxLevel) {
+            @call o::MSG_GEN_SET_ENABLED(VUM_DELAYED_VIA_UI_QUEUE);
+        } else {
+            @call o::MSG_GEN_SET_NOT_ENABLED(VUM_DELAYED_VIA_UI_QUEUE);
+        }
+    }
+    @call GSLevelList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sLevel, FALSE);
+}
+
+static optr
+LevelChunk(word n)
+{
+    switch (n) {
+    case 0:  return @Level1;
+    case 1:  return @Level2;
+    case 2:  return @Level3;
+    case 3:  return @Level4;
+    case 4:  return @Level5;
+    case 5:  return @Level6;
+    case 6:  return @Level7;
+    case 7:  return @Level8;
+    case 8:  return @Level9;
+    case 9:  return @Level10;
+    case 10: return @Level11;
+    default: return @Level12;
+    }
+}
+
+/* Bild laden, Band leer */
+static void
+StartLevel(word n)
+{
+    if (n >= NUM_LEVELS) n = NUM_LEVELS - 1;
+    sLevel = n;
+    gRand = (word) TimerGetCount() | 1;
+    LoadLevel(STR(LevelChunk(n)));
+    sState = ST_PLAY;
+    sPaused = FALSE;
+    sFlash = 0;
+    if (sCurR >= gRows) sCurR = 0;
+    UpdateLevelMenu();
+    RedrawAll();
+}
+
+static void
+SetPause(Boolean on)
+{
+    if (on == sPaused) return;
+    if (on && sState != ST_PLAY) return;
+    sPaused = on;
+    if (on) {
+        RedrawBox();
+    } else {
+        RedrawAll();
+        sLast = TimerGetCount();
+        sAcc = 0;
+        ArmTimer();
+    }
+}
+
+/* Taste oder Klick im Kasten: weiter */
+static void
+Continue(void)
+{
+    switch (sState) {
+    case ST_DONE:
+        if (sLevel + 1 >= NUM_LEVELS) {
+            sState = ST_WON;
+            RedrawBox();
+        } else {
+            StartLevel(sLevel + 1);
+        }
+        break;
+    case ST_OVER:
+        StartLevel(sLevel);
+        break;
+    case ST_WON:
+        StartLevel(0);
+        break;
+    }
+}
+
+/* Eimer im Brett anklicken / mit der Tastatur waehlen */
+static void
+Send(byte r, byte c)
+{
+    byte    res, rr, cc, ice[BROWS][BCOLS];
+
+    if (sState != ST_PLAY || sPaused) return;
+    if (r >= gRows || c >= BCOLS || !bColor[r][c] || bIce[r][c]) return;
+    for (rr = 0; rr < BROWS; rr++) {
+        for (cc = 0; cc < BCOLS; cc++) ice[rr][cc] = bIce[rr][cc];
+    }
+    res = SendBucket(r, c);
+    if (res == SEND_FULL) {
+        sFlash = 30;
+        Snd(SND_NOPE);
+        RedrawHint();
+        ArmTimer();
+        return;
+    }
+    if (res != SEND_OK) {
+        Snd(SND_NOPE);
+        return;
+    }
+    /* Eis getaut? */
+    res = 0;
+    for (rr = 0; rr < gRows; rr++) {
+        for (cc = 0; cc < BCOLS; cc++) {
+            if (ice[rr][cc] == 1) res = 1;
+        }
+    }
+    Snd(res ? SND_ICE : SND_SEND);
+    RedrawBoard();
+    if (sLast == 0 || !sTimerPending) {
+        sLast = TimerGetCount();
+        sAcc = 0;
+    }
+    ArmTimer();
+}
+
+/* Ereignisse eines Schritts */
+static void
+HandleEvents(word ev)
+{
+    if (ev & EV_DONE) {
+        sState = ST_DONE;
+        if (sLevel + 1 > sMaxLevel && sLevel + 1 < NUM_LEVELS) sMaxLevel = sLevel + 1;
+        Snd(SND_DONE);
+        RedrawAll();
+        UpdateLevelMenu();
+        return;
+    }
+    if (ev & EV_STUCK) {
+        sState = ST_OVER;
+        sOverFull = (sBusy >= SLOTS) || AnyOpen();
+        Snd(SND_FAIL);
+        RedrawBox();
+        return;
+    }
+    if (ev & EV_FULL) Snd(SND_FULL);
+}
+
+/***********************************************************************
+ *              Spielfeld
+ ***********************************************************************/
+
+@method GSFieldClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(VIEW_W, VIEW_H);
+}
+
+@method GSFieldClass, MSG_VIS_DRAW
+{
+    Rectangle mb;
+
+    orgX = pself->VI_bounds.R_left;
+    orgY = pself->VI_bounds.R_top;
+    curGs = gstate;
+    GrSaveState(gstate);
+    GrApplyTranslation(gstate, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    GrGetMaskBounds(gstate, &mb);
+    if (mb.R_right > mb.R_left && mb.R_bottom > mb.R_top) {
+        PaintRect(mb.R_left, mb.R_top, mb.R_right + 1, mb.R_bottom + 1);
+    }
+    GrRestoreState(gstate);
+    curGs = NullHandle;
+    RememberBand();
+}
+
+/* Fenster ist da: Tastatur gleich ans Spielfeld */
+@method GSFieldClass, MSG_VIS_OPEN
+{
+    @callsuper();
+    @send GSField::MSG_GS_GRAB();
+}
+
+@method GSFieldClass, MSG_GS_GRAB
+{
+    @call GSPrimary::MSG_GEN_BRING_TO_TOP();
+    @call GSView::MSG_META_GRAB_FOCUS_EXCL();
+    @call GSView::MSG_META_GRAB_TARGET_EXCL();
+}
+
+@method GSFieldClass, MSG_GS_SET_LEVEL
+{
+    if (selection > sMaxLevel) selection = sMaxLevel;
+    StartLevel(selection);
+}
+
+@method GSFieldClass, MSG_GS_RESTART
+{
+    StartLevel(sLevel);
+}
+
+@method GSFieldClass, MSG_GS_PAUSE
+{
+    SetPause(!sPaused);
+}
+
+@method GSFieldClass, MSG_GS_FOCUS_LOST
+{
+    if (sState == ST_PLAY && sBusy) SetPause(TRUE);
+}
+
+@method GSFieldClass, MSG_GS_SET_COLORS
+{
+    sRgb = (selection == COL_RGB);
+    RedrawAll();
+}
+
+/* Ein Tick: so viele Schritte wie Zeit vergangen, dann zeichnen */
+@method GSFieldClass, MSG_GS_TICK
+{
+    dword now;
+    word  ev = 0, n;
+    byte  flashWas = sFlash;
+
+    sTimerPending = FALSE;
+    if (sPaused || sState != ST_PLAY) return;
+    now = TimerGetCount();
+    sAcc += (word) ((now - sLast > 12) ? 12 : now - sLast);   /* nach Stockern nicht rasen */
+    sLast = now;
+    n = sAcc / 2;
+    sAcc -= n * 2;
+    if (n < 1) n = 1;
+    while (n-- && !(ev & (EV_DONE | EV_STUCK))) {
+        ev |= Step();
+        if (sFlash) sFlash--;
+    }
+    if (ev & EV_DONE) {
+        HandleEvents(ev);
+        return;
+    }
+    RedrawStep();
+    if (flashWas && !sFlash) RedrawHint();
+    HandleEvents(ev);
+    if (sState != ST_PLAY) return;
+    /* weiter, solange sich etwas tut */
+    if (sBusy || (ev & EV_GRAINS) || sFlash) ArmTimer();
+}
+
+@method GSFieldClass, MSG_GS_KEY
+{
+    byte    lo = (byte) character;
+    Boolean ctrl = ((character >> 8) == CS_CONTROL);
+    Boolean first = (flags & CF_FIRST_PRESS) != 0;
+    Boolean rep = (flags & CF_REPEAT_PRESS) != 0;
+    byte    oR = sCurR, oC = sCurC;
+    Boolean move = FALSE;
+
+    if (flags & CF_RELEASE) return;
+    if (ctrl) {
+        switch (lo) {
+        case VC_LEFT:  if (sCurC > 0) sCurC--; move = TRUE; break;
+        case VC_RIGHT: if (sCurC + 1 < BCOLS) sCurC++; move = TRUE; break;
+        case VC_UP:    if (sCurR > 0) sCurR--; move = TRUE; break;
+        case VC_DOWN:  if (sCurR + 1 < gRows) sCurR++; move = TRUE; break;
+        case VC_ENTER:
+            if (!first) return;
+            if (sPaused) SetPause(FALSE);
+            else if (sState != ST_PLAY) Continue();
+            else Send(sCurR, sCurC);
+            return;
+        case VC_F1:
+            if (first) HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
+            return;
+        case VC_F2:
+            if (first) StartLevel(sLevel);
+            return;
+        case VC_ESCAPE:
+            if (first) SetPause(!sPaused);
+            return;
+        }
+    } else {
+        switch (lo) {
+        case ' ':
+            if (!first) return;
+            if (sPaused) SetPause(FALSE);
+            else if (sState != ST_PLAY) Continue();
+            else Send(sCurR, sCurC);
+            return;
+        case 'p': case 'P':
+            if (first) SetPause(!sPaused);
+            return;
+        case 'r': case 'R':
+            if (first) StartLevel(sLevel);
+            return;
+        }
+    }
+    if (move && (first || rep)) {
+        if (!sCurShown) {
+            sCurShown = TRUE;
+            RedrawCell(sCurR, sCurC);
+        } else if (oR != sCurR || oC != sCurC) {
+            RedrawCell(oR, oC);
+            RedrawCell(sCurR, sCurC);
+        }
+        return;
+    }
+    @send GSContent::MSG_META_FUP_KBD_CHAR(character, flags, state);
+}
+
+@method GSFieldClass, MSG_META_START_SELECT
+{
+    sword x, y;
+    byte  oR = sCurR, oC = sCurC;
+
+    orgX = pself->VI_bounds.R_left;
+    orgY = pself->VI_bounds.R_top;
+    retVal->flags = MRF_PROCESSED;
+    @send GSView::MSG_META_GRAB_FOCUS_EXCL();
+    if (sPaused) {
+        SetPause(FALSE);
+        return;
+    }
+    if (sState != ST_PLAY) {
+        Continue();
+        return;
+    }
+    x = xPosition - orgX - BRD_X;
+    y = yPosition - orgY - BRD_Y;
+    if (x < 0 || y < 0 || x >= BCOLS * CELL || y >= (sword) gRows * CELL) return;
+    sCurR = (byte) (y / CELL);
+    sCurC = (byte) (x / CELL);
+    if (sCurShown) {                        /* Auswahl folgt der Maus */
+        sCurShown = FALSE;
+        RedrawCell(oR, oC);
+    }
+    Send(sCurR, sCurC);
+}
