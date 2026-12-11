@@ -1,4 +1,4 @@
-@visMoniker RAboutLogo = {
+@visMoniker MAboutLogo = {
     size = standard;
     style = icon;
     color = color8;
