@@ -19,6 +19,24 @@
  *
  ***********************************************************************/
 
+/* So liest sich diese Datei:
+ * 1. Konstanten, Klassen und Nachrichten (MSG_GS_...).
+ * 2. Ressourcen: Anwendung, Symbol/Logo, Texte und die Oberflaeche
+ *    aus Menues, Ansicht (GSView), Inhalt (GSContent) und dem einen
+ *    Spielfeld-Objekt (GSField), das alles selbst zeichnet.
+ * 3. Globaler Zustand, Klaenge und Start/Ende des Prozesses.
+ * 4. Zeichnen: Farben, Sand, Eimer, Band, Brett und Meldungskasten.
+ * 5. Ablauf und Spielfeld-Methoden: Timer, Tasten, Maus, Menues.
+ * Die reine Spiellogik (Sand fallen lassen, saugen, Brettregeln)
+ * steht in slogic.h, die Bilder als Text in slevels.goh. Diese
+ * Datei ist die GEOS-Huelle darum: Fenster, Eingaben, Bild, Ton.
+ * Der eigentliche Ablauf beginnt bei MSG_GEN_PROCESS_OPEN_APPLICATION
+ * und laeuft dann ueber MSG_GS_TICK (Timer) und die Eingaben weiter.
+ * Koordinaten sind Punkte im festen Fenster, Ursprung links oben.
+ */
+/* @include liest GOC-Definitionen (Klassen/Objekte) ein, #include
+ * normale C-Kopfdateien: Timer, Zeichenketten, Eingabe-Konstanten,
+ * GEOS.INI und Klang. helpCC bringt die Hilfe-Anbindung mit. */
 @include <stdapp.goh>
 @include <Objects/helpCC.goh>
 #include <timer.h>
@@ -31,18 +49,27 @@
  *              Konstanten
  ***********************************************************************/
 
+/* Name der Hilfedatei und Abschnitt in der GEOS.INI, in dem Bild,
+ * Ton und Farbwahl ueber den Programmstart hinaus gemerkt werden. */
 #define HELP_FILE   "GeoSand Hilfe"
 #define INI_CAT     "GeoSand"
 
+/* Farbmodus, zugleich Kennung der beiden Optionen-Eintraege unten:
+ * COL_16 = nur die 16 Standardfarben, COL_RGB = Echtfarben. */
 #define COL_16      0
 #define COL_RGB     1
 
+/* Spielzustand in sState. ST_PLAY ist der einzige Zustand, in dem
+ * der Timer Schritte ausfuehrt und Eimer geschickt werden koennen;
+ * die anderen zeigen den Meldungskasten (PaintBox) ueber dem Bild. */
 /* Spielzustand */
 #define ST_PLAY     0
 #define ST_DONE     1           /* Bild geschafft */
 #define ST_OVER     2           /* Band verstopft */
 #define ST_WON      3           /* alle Bilder geschafft */
 
+/* Nummern der sechs Klaenge; sie sind zugleich Indizes in sndTab
+ * und hSnd weiter unten, NUM_SND ist deren Anzahl. */
 /* Klaenge */
 #define SND_SEND    0
 #define SND_FULL    1
@@ -52,9 +79,25 @@
 #define SND_ICE     5
 #define NUM_SND     6
 
+/* slogic.h bringt die Spiellogik samt ihren globalen Daten mit
+ * (gGrid = Sandbild, bColor/bWall/bIce/bOpen = Brett, sColor/
+ * sFill/sCap/sStream/sBusy = Band, dazu LoadLevel, SendBucket,
+ * Step, SlotX, AnyOpen und Konstanten wie GW/GH/GRAIN/SLOTS).
+ * slevels.goh bringt die Bilder als Ressourcen-Chunks Level1 bis
+ * Level12 und die Bildnamen StrLevelNames mit. */
 #include "slogic.h"
 @include "slevels.goh"
 
+/* Aufteilung des festen Fensters, alles in Punkten (Pixeln).
+ * Links das Sandbild: PIC_X/PIC_Y ist seine linke obere Ecke,
+ * PIC_W/PIC_H folgen aus Koernerzahl mal Korngroesse (60 mal 4 =
+ * 240). FRAME ist die Rahmenbreite um das Bild. Darunter laeuft
+ * das Band (BAND_T bis BAND_B), die Eimer darauf sind BK_H hoch,
+ * darunter steht ihre Prozentzahl (PCT_Y). BK_AREA_T bis BK_AREA_B
+ * ist der Streifen, der beim Bewegen eines Bandeimers neu gemalt
+ * wird: vom Bildunterrand (Sandstrahl) bis unter die Prozentzahl.
+ * CLIP_L/CLIP_R begrenzen diesen Streifen auf Bild plus Rahmen.
+ * HINT_Y ist die Hinweiszeile ganz unten links. */
 /* Aufteilung des Fensters (Punkte) */
 #define VIEW_W      576
 #define VIEW_H      376
@@ -74,6 +117,12 @@
 #define CLIP_R      (PIC_X + PIC_W + FRAME)
 #define HINT_Y      346
 
+/* Rechte Seite: PANEL_CX ist die Mitte fuer Ueberschriften, CNT_
+ * das Rechteck des Zaehlers (belegte Bandplaetze, z. B. 3/5),
+ * CELL die Kantenlaenge eines Brettfelds, BRD_X/BRD_Y die linke
+ * obere Ecke des Bretts und PANEL_ die Flaeche dahinter. Die
+ * Zahlen sind von Hand auf VIEW_W mal VIEW_H abgestimmt; eine
+ * Formel dafuer gibt es im Code nicht. */
 #define PANEL_CX    428         /* rechte Seite */
 #define CNT_L       396
 #define CNT_T       58
@@ -87,11 +136,18 @@
 #define PANEL_R     548
 #define PANEL_B     372
 
+/* Meldungskasten (Pause/geschafft/verstopft) ueber dem Sandbild:
+ * fast bildbreit, senkrecht etwa in der Bildmitte. */
 #define BOX_L       (PIC_X + 4)
 #define BOX_T       (PIC_Y + 66)
 #define BOX_R       (PIC_X + PIC_W - 4)
 #define BOX_B       (PIC_Y + 174)
 
+/* Logische Farben: Indizes in die Farbtabelle colTab weiter unten.
+ * 0..15 sind die Sandfarben (0 = leer, 1..15 wie in slogic.h),
+ * ab CL_BG kommen die Farben der Oberflaeche. Gezeichnet wird nie
+ * direkt mit RGB-Werten, sondern immer ueber diese Nummern, damit
+ * 16-Farben- und Echtfarben-Modus denselben Zeichen-Code nutzen. */
 /* logische Farben: 0..15 Sand (0 = leer), danach Oberflaeche */
 #define CL_EMPTY    0
 #define CL_BG       16
@@ -118,6 +174,16 @@
  *              Klassen
  ***********************************************************************/
 
+/* Die drei eigenen Klassen. @class nennt Klasse und Oberklasse,
+ * @message deklariert eine eigene Nachricht; MSG_-Nachrichten sind
+ * der GEOS-Weg, Objekten etwas zu sagen, statt sie direkt
+ * aufzurufen. GSProcessClass ist der Programmprozess (Start, Ende,
+ * Ton), GSContentClass der Fensterinhalt (Tastatur/Fokus) und
+ * GSFieldClass das Spielfeld selbst (Zeichnen, Timer, Eingaben).
+ * MSG_GS_SOUND traegt die Klangnummer, MSG_GS_KEY eine Taste.
+ * Die Nachrichten mit GEN_..._APPLY_MSG in Klammern bekommen ihre
+ * Parameter von der Oberflaeche: beim Ton-Schalter selectedBooleans,
+ * bei den Listen (Bild, Farben) die gewaehlte Kennung selection. */
 @class GSProcessClass, GenProcessClass;
     @message void MSG_GS_SOUND(word snd);
     @message (GEN_BOOLEAN_GROUP_APPLY_MSG) MSG_GS_SET_SOUND;
@@ -137,6 +203,8 @@
     @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_GS_SET_COLORS;
 @endc;
 
+/* Klassendeklarationen fuer den Compiler; der Prozess ist als
+ * neverSaved gekennzeichnet, Inhalt und Spielfeld normal. */
 @classdecl GSProcessClass, neverSaved;
 @classdecl GSContentClass;
 @classdecl GSFieldClass;
@@ -145,6 +213,14 @@
  *              Programmsymbol, Texte
  ***********************************************************************/
 
+/* Ab hier beschreiben @object-Bloecke die Oberflaeche deklarativ:
+ * Klasse, Name und Felder wie GI_comp (Kinder), GI_visMoniker
+ * (sichtbarer Text/Symbol) und HINT_... (Wunsch an die Anordnung).
+ * @start/@end fassen Objekte zu einer Ressource zusammen, die
+ * GEOS als Block laedt. AppResource enthaelt das Anwendungsobjekt
+ * mit den Symbolen in mehreren Groessen, dem Hauptfenster als
+ * Kind, der Anmeldung fuer Fenster-Nachrichten (gcnList) und dem
+ * Namen der Hilfedatei. */
 @start AppResource;
 
 @object GenApplicationClass GSApp = {
@@ -160,11 +236,16 @@
 
 @end AppResource;
 
+/* Symbol und Logo als Daten-Ressource; die Chunk-Definitionen
+ * stehen in den beiden eingebundenen Dateien. */
 @start ICONRESOURCE, data;
 @include "sicon.goh"
 @include "slogo.goh"
 @end ICONRESOURCE;
 
+/* Alle Texte der Spielflaeche als eigene Daten-Ressource. Beim
+ * Start werden die Bloecke im Speicher festgehalten (MemLock),
+ * damit STR(...) unten jederzeit direkt darauf zeigen kann. */
 @start StringsUI, data;
 
 /* Alle sichtbaren Texte - im ResEdit uebersetzbar.
@@ -192,6 +273,11 @@
  *              Oberflaeche
  ***********************************************************************/
 
+/* Das Hauptfenster: nicht in der Groesse aenderbar und nicht
+ * maximierbar, zentriert, mit den drei Menues, der Spielfeld-
+ * Ansicht und dem Info-Fenster als Kindern. GA_KBD_SEARCH_PATH
+ * laesst Tastatur-Nachrichten hier entlang zum Spielfeld laufen,
+ * der Hilfe-Kontext TOC ist das Inhaltsverzeichnis der Hilfe. */
 @start Interface;
 
 @object GenPrimaryClass GSPrimary = {
@@ -206,6 +292,9 @@
 
 /* ---------- Datei (Beenden fuegt die UI selbst an) ---------- */
 
+/* Datei-Menue als Aufklapp-Menue (GIV_POPUP); den Beenden-Eintrag
+ * haengt die Oberflaeche selbst an. Der einzige eigene Eintrag
+ * oeffnet per MSG_GEN_INTERACTION_INITIATE das Info-Fenster. */
 @object GenInteractionClass GSFileMenu = {
     GI_comp = @GSInfoTrigger;
     GII_visibility = GIV_POPUP;
@@ -219,6 +308,11 @@
     HINT_TRIGGER_BRINGS_UP_WINDOW;
 }
 
+/* Modales Info-Fenster: Textzeilen und Logo als Glyphen, OK als
+ * Standard-Knopf, der das Fenster wieder schliesst. GIA_MODAL
+ * sperrt das Hauptfenster, solange es offen ist, und
+ * GIA_NOT_USER_INITIATABLE verbietet Oeffnen von Hand (nur ueber
+ * den Menue-Eintrag). */
 /* Info-Fenster wie bei GeoMoorhuhn lite, Rechner, Metronom, GeoBounce */
 @object GenInteractionClass GSAboutDialog = {
     GI_visMoniker = "Info \237ber GeoSand";
@@ -244,6 +338,9 @@
 
 /* ---------- Spiel ---------- */
 
+/* Spiel-Menue: die beiden Ausloeser schicken ihre Nachricht
+ * (GTI_actionMsg) an das Spielfeld GSField; dort stehen die
+ * zugehoerigen @method-Handler weiter unten. */
 @object GenInteractionClass GSGameMenu = {
     GI_visMoniker = 'S', "Spiel";
     GI_comp = @GSRestartTrigger, @GSPauseTrigger, @GSLevelMenu;
@@ -262,12 +359,18 @@
     GTI_actionMsg = MSG_GS_PAUSE;
 }
 
+/* Untermenue zur Bildwahl mit der Liste aller Bilder. */
 @object GenInteractionClass GSLevelMenu = {
     GI_visMoniker = 'B', "Bild w\212hlen";
     GI_comp = @GSLevelList;
     GII_visibility = GIV_POPUP;
 }
 
+/* Auswahl-Liste der Bilder: Kennung ist Bildnummer minus 1.
+ * Bei Auswahl geht MSG_GS_SET_LEVEL mit der Kennung ans Spielfeld.
+ * UpdateLevelMenu graut noch nicht erreichte Bilder aus; die
+ * Anfangsauswahl 0 wird beim Start durch das erreichte Bild
+ * ersetzt. Das Zeichen vor dem Text ist die Menue-Taste. */
 /* Kennung = Bild - 1; noch nicht erreichte Bilder sind ausgegraut */
 @object GenItemGroupClass GSLevelList = {
     GI_comp = @GSL1, @GSL2, @GSL3, @GSL4, @GSL5, @GSL6,
@@ -291,12 +394,17 @@
 
 /* ---------- Optionen ---------- */
 
+/* Optionen-Menue mit Ton-Schalter und Farbwahl. */
 @object GenInteractionClass GSOptMenu = {
     GI_visMoniker = 'O', "Optionen";
     GI_comp = @GSSoundGroup, @GSColorGroup;
     GII_visibility = GIV_POPUP;
 }
 
+/* Ton an/aus als Schaltergruppe mit einem Schalter (Kennung 1,
+ * anfangs gesetzt). Ziel ist der Prozess (process), weil die
+ * Klang-Handles in dessen Thread leben; er bekommt
+ * MSG_GS_SET_SOUND mit den gesetzten Schaltern. */
 @object GenBooleanGroupClass GSSoundGroup = {
     GI_comp = @GSSoundBool;
     GBGI_selectedBooleans = 1;
@@ -308,6 +416,10 @@
     GBI_identifier = 1;
 }
 
+/* Farbwahl als Untergruppe mit zwei Eintraegen; Kennungen sind
+ * COL_16/COL_RGB. Vorauswahl ist Echtfarben, der Prozess stellt
+ * sie beim Start auf den gemerkten bzw. erkannten Modus um und
+ * schickt die Auswahl als MSG_GS_SET_COLORS ans Spielfeld. */
 @object GenInteractionClass GSColorGroup = {
     GI_comp = @GSColorList;
     GII_visibility = GIV_SUB_GROUP;
@@ -329,6 +441,12 @@
 
 /* ---------- Spielfeld ---------- */
 
+/* Die Ansicht ist das Fensterstueck, in dem der Inhalt liegt.
+ * Feste Groesse VIEW_W mal VIEW_H, weder groesser noch kleiner
+ * als der Inhalt (also keine Bildlaufleisten). Sie kann den
+ * Tastatur-Fokus bekommen und soll alle Tasten weiterreichen
+ * (GVA_SEND_ALL_KBD_CHARS); HINT_DEFAULT_FOCUS/TARGET machen sie
+ * zum Anfangsziel fuer Fokus und Nachrichten. */
 @object GenViewClass GSView = {
     GI_attrs = @default | GA_KBD_SEARCH_PATH;
     GVI_content = @GSContent;
@@ -345,6 +463,10 @@
 
 @end Interface;
 
+/* Der Inhalt der Ansicht: nur das eine Spielfeld-Objekt, das
+ * die ganze Flaeche selbst zeichnet und Maus/Tasten auswertet.
+ * Es hat keine eigenen Felder, sein Zustand steht in den
+ * globalen Variablen unten. */
 @start Content;
 
 @object GSContentClass GSContent = {
@@ -360,6 +482,12 @@
  *              Zustand
  ***********************************************************************/
 
+/* Globaler Zustand dieser Datei (die Spiellogik haelt ihren
+ * eigenen in slogic.h). sLevel ist das laufende Bild, sMaxLevel
+ * das hoechste erreichte (wird in der GEOS.INI gemerkt und
+ * schaltet die Bildwahl frei), sState der Spielzustand oben,
+ * sPaused die Pause, sRgb/sSound die Optionen und sOverFull,
+ * welcher der beiden Verstopft-Texte im Kasten steht. */
 static word    sLevel;              /* 0 .. NUM_LEVELS-1 */
 static word    sMaxLevel;           /* hoechstes erreichtes Bild */
 static byte    sState = ST_PLAY;
@@ -368,34 +496,65 @@ static byte    sRgb = 1;
 static byte    sSound = 1;
 static Boolean sOverFull;           /* verstopft (sonst: kein Eimer frei) */
 
+/* Timer fuer die Spielschritte: sTimerPending sagt, ob schon
+ * eine MSG_GS_TICK unterwegs ist (damit nie zwei laufen),
+ * sTimer/sTimerId identifizieren ihn zum Anhalten, sLast ist
+ * der letzte Timerstand und sAcc die angesammelten, noch nicht
+ * in Schritte umgerechneten Timer-Einheiten. */
 static Boolean sTimerPending;
 static TimerHandle sTimer;
 static word    sTimerId;
 static dword   sLast;
 static word    sAcc;                /* Ticks fuer den naechsten Schritt */
 
+/* Tastatur-Auswahl im Brett (Zeile/Spalte) und ob ihr Rahmen
+ * sichtbar ist; sFlash zaehlt in Schritten herunter, wie lange
+ * noch "Das Band ist voll!" statt des Hinweises steht. */
 static byte    sCurR, sCurC;        /* Tastatur-Auswahl im Brett */
 static Boolean sCurShown;
 static byte    sFlash;              /* "Band voll" zeigen (Schritte) */
 
+/* Zuletzt Gezeichnetes als Vergleich fuer das Neuzeichnen nur
+ * der Aenderungen: shown ist die Farbe jedes Korns auf dem
+ * Bildschirm, drawnX/drawnHad Lage und Vorhandensein jedes
+ * Bandeimers und drawnBusy der zuletzt gezeigte Zaehlerstand. */
 /* zuletzt gezeichnet */
 static byte    shown[GH][GW];
 static sword   drawnX[SLOTS];
 static Boolean drawnHad[SLOTS];
 static byte    drawnBusy;
 
+/* Aktueller Grafikzustand (GState: Farben, Schrift, Clip und
+ * Verschiebung fuer alle Gr...-Zeichenaufrufe). Er kommt entweder
+ * von GEOS mit MSG_VIS_DRAW oder wird zum direkten Zeichnen
+ * selbst erzeugt (BeginDirect). orgX/orgY ist die linke obere
+ * Ecke des Spielfelds im Fenster; alle Koordinaten dieser Datei
+ * sind relativ dazu, die Verschiebung macht der GState. */
 static GStateHandle curGs;
 static sword   orgX, orgY;
 
+/* Klang-Handles des Systems, eines je Klangnummer; NullHandle
+ * heisst: nicht angelegt (z. B. kein Klanggeraet). Sie gehoeren
+ * dem Prozess-Thread, darum spielt nur er sie ab. */
 /* Klang (Prozess-Thread) */
 static MemHandle hSnd[NUM_SND];
 
+/* Zeiger auf den Text eines Ressourcen-Chunks. Das geht nur,
+ * weil die Bloecke beim Start mit MemLock festgehalten werden;
+ * ohne Sperre koennte GEOS sie verschieben oder auslagern. */
 #define STR(o)  ((char *) LMemDeref(o))
 
 /***********************************************************************
  *              Klang
  ***********************************************************************/
 
+/* Die Klaenge als kleine Notenfolgen: ChangeEnvelope waehlt das
+ * Instrument, VoiceOn/VoiceOff schalten einen Ton ein/aus,
+ * DeltaTick(n) wartet n Klang-Ticks, Rest ist eine Pause und
+ * GE_END_OF_SONG beendet die Folge. Reihenfolge wie SND_...:
+ * Eimer geschickt, Eimer voll, geht nicht, geschafft, verstopft
+ * und Eis getaut. Die Tonhoehen und Dauern sind von Hand gewaehlt;
+ * beim Eis ist der letzte Ton als HIGH_C mal 2 notiert. */
 static const word sndSend[] = {
     ChangeEnvelope(0, IP_WOODBLOCK, IT_STANDARD_TABLE),
     VoiceOn(0, MIDDLE_G, DYNAMIC_MF), DeltaTick(3), VoiceOff(0),
@@ -440,13 +599,19 @@ static const word sndIce[] = {
     General(GE_END_OF_SONG)
 };
 
+/* Tabelle von Klangnummer auf Notenfolge, fuer SoundInit. */
 static const word * const sndTab[NUM_SND] = {
     sndSend, sndFull, sndNope, sndDone, sndFail, sndIce
 };
 
+/* Alle Klaenge beim System anmelden und die Handles in hSnd
+ * merken. Eingabe: sndTab. Schlaegt eine Anmeldung fehl, bleibt
+ * NullHandle stehen und dieser Klang bleibt einfach stumm.
+ * Rueckgabe: keine. */
 static void
 SoundInit(void)
 {
+    /* Jeden Klang einzeln anmelden; ein Fehler ist kein Abbruch. */
     word i;
     for (i = 0; i < NUM_SND; i++) {
         if (SoundAllocMusic(sndTab[i], 1, &hSnd[i]) != SOUND_ERROR_NO_ERRORS) {
@@ -455,6 +620,8 @@ SoundInit(void)
     }
 }
 
+/* Beim Beenden alle angemeldeten Klaenge stoppen und freigeben.
+ * Veraendert hSnd (danach alles NullHandle). Rueckgabe: keine. */
 static void
 SoundExit(void)
 {
@@ -468,6 +635,12 @@ SoundExit(void)
     }
 }
 
+/* Einen Klang abspielen, wenn Ton an ist, die Nummer gueltig
+ * ist und ein Handle da ist. Vorher werden alle Klaenge
+ * gestoppt, damit sich nie zwei ueberlagern. SP_GAME ist die
+ * Prioritaet, 8 die Lautstaerke (Wert aus dem Code, ohne
+ * weitere Erklaerung dort), EOSF_UNLOCK gibt den Speicher nach
+ * dem Abspielen wieder frei. Rueckgabe: keine. */
 static void
 PlaySnd(word snd)
 {
@@ -483,6 +656,11 @@ PlaySnd(word snd)
  *              Prozess: Start, Ende, Einstellungen
  ***********************************************************************/
 
+/* Programmstart. Liest die Einstellungen aus der GEOS.INI,
+ * meldet die Klaenge an, laesst die Oberklasse das Fenster
+ * oeffnen (@callsuper) und stellt dann Menues und Startbild ein.
+ * Veraendert sMaxLevel, sSound, sRgb und startet das erreichte
+ * Bild per MSG_GS_SET_LEVEL ans Spielfeld. Rueckgabe: keine. */
 @method GSProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
 {
     DisplayScheme ds;
@@ -490,17 +668,31 @@ PlaySnd(word snd)
     word          w;
     Boolean       colKnown;
 
+    /* Text- und Bild-Bloecke fuer die ganze Laufzeit sperren:
+     * je ein Chunk aus StringsUI, LevelData und LevelData2, damit
+     * beide Bild-Bloecke festliegen und STR(...) gueltig bleibt.
+     * Freigegeben wird in umgekehrter Reihenfolge beim Beenden. */
     MemLock(OptrToHandle(@StrLevel));       /* Texte fuer die ganze Laufzeit */
     MemLock(OptrToHandle(@Level1));         /* Bilder und ihre Namen */
     MemLock(OptrToHandle(@Level12));
+    /* Einstellungen lesen; Rueckgabe 0 heisst gefunden. Fehlt ein
+     * Eintrag, bleibt der Vorgabewert stehen. Das erreichte Bild
+     * wird nur uebernommen, wenn es ein gueltiges Bild ist. */
     if (!InitFileReadInteger(INI_CAT, "Level", &w) && w < NUM_LEVELS) sMaxLevel = w;
     if (!InitFileReadInteger(INI_CAT, "Ton", &w)) sSound = (w != 0);
     colKnown = !InitFileReadInteger(INI_CAT, "Farben", &w);
     if (colKnown) sRgb = (w != 0);
+    /* Klaenge anmelden, dann erst das Fenster oeffnen lassen. */
     SoundInit();
 
     @callsuper();
 
+    /* Farbmodus: War keiner gemerkt, entscheidet die Anzeige.
+     * Nur 8-Bit-Farbe, 8-Bit-Grau oder Echtfarben duerfen RGB;
+     * alles andere (z. B. 16 Farben) faellt auf COL_16 zurueck.
+     * Danach Menue-Haken auf die wirklichen Werte stellen und
+     * das hoechste erreichte Bild starten. @call wartet auf die
+     * Antwort, @send reiht die Nachricht nur ein. */
     /* Bei 16 Farben (oder weniger) gleich "16 Farben" waehlen */
     if (!colKnown) {
         @call GSApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
@@ -513,6 +705,11 @@ PlaySnd(word snd)
     @send GSField::MSG_GS_SET_LEVEL(sMaxLevel, 0, 0);
 }
 
+/* Programmende: Timer anhalten, Klaenge freigeben, erreichte
+ * Stufe und Optionen in die GEOS.INI schreiben und festschreiben
+ * (InitFileCommit), gesperrte Bloecke freigeben und das
+ * Schliessen der Oberklasse ueberlassen. Deren Rueckgabewert
+ * wird durchgereicht. */
 @method GSProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
 {
     if (sTimerPending) {
@@ -530,11 +727,15 @@ PlaySnd(word snd)
     return @callsuper();
 }
 
+/* Klangwunsch vom Spielfeld (Parameter snd): hier im Prozess-
+ * Thread abspielen, weil die Handles hier angelegt wurden. */
 @method GSProcessClass, MSG_GS_SOUND
 {
     PlaySnd(snd);
 }
 
+/* Ton-Schalter aus dem Optionen-Menue: Bit 0 von
+ * selectedBooleans ist der einzige Schalter (Kennung 1). */
 @method GSProcessClass, MSG_GS_SET_SOUND
 {
     sSound = (selectedBooleans & 1) ? 1 : 0;
@@ -544,6 +745,11 @@ PlaySnd(word snd)
  *              Inhalt: Tastatur an das Spielfeld
  ***********************************************************************/
 
+/* Taste am Inhalt: Normale Tasten gehen synchron (@call) als
+ * MSG_GS_KEY ans Spielfeld. Status-Tasten (CF_STATE_KEY, z. B.
+ * Umschalt allein) und Alt-/Strg-Kombinationen (fuer Menues und
+ * System) bleiben bei der Oberklasse (@callsuper). Die
+ * Umschalt-Tasten stehen im hohen Byte von flags. */
 @method GSContentClass, MSG_META_KBD_CHAR
 {
     if (!(flags & CF_STATE_KEY) &&
@@ -554,6 +760,9 @@ PlaySnd(word snd)
     @callsuper();
 }
 
+/* Fenster verliert den Fokus: erst die Oberklasse ihre Arbeit
+ * machen lassen, dann dem Spielfeld MSG_GS_FOCUS_LOST schicken,
+ * damit es bei laufendem Band pausiert. */
 /* Fenster verliert den Fokus: Spiel anhalten */
 @method GSContentClass, MSG_META_LOST_SYS_FOCUS_EXCL
 {
@@ -565,8 +774,16 @@ PlaySnd(word snd)
  *              Zeichnen
  ***********************************************************************/
 
+/* Alle Zeichenfunktionen kommen in ein eigenes Codesegment
+ * namens DrawCode; das #pragma ohne Namen am Ende des Abschnitts
+ * stellt das normale Segment wieder her. */
 #pragma code_seg("DrawCode")
 
+/* Farbtabelle zu den logischen Farben: je Zeile der Index fuer
+ * den 16-Farben-Modus und Rot/Gruen/Blau fuer Echtfarben. Die
+ * Reihenfolge ist die der CL_-Konstanten: erst leer und die 15
+ * Sandfarben (Buchstaben wie in den Bildvorlagen), dann die
+ * Oberflaechenfarben. Die Werte sind von Hand abgestimmt. */
 /* Index (16 Farben), R, G, B */
 static const byte colTab[NUM_CL][4] = {
     {  8, 0x4A, 0x4C, 0x56 },   /* leer (Sand weg) */
@@ -605,13 +822,25 @@ static const byte colTab[NUM_CL][4] = {
     {  0, 0x00, 0x00, 0x00 },   /* schwarz */
 };
 
+/* Zu jedem 16-Farben-Index ein dunklerer Ersatzindex, fuer
+ * Schattenseiten der Eimer, wenn es keine RGB-Abstufung gibt. */
 /* dunkle Schattierung der 16-Farben-Indizes (Eimer-Innenseite) */
 static const byte darkIdx[16] = { 8, 0, 0, 0, 0, 0, 4, 8, 0, 1, 2, 3, 4, 5, 6, 7 };
 
+/* Farbe c aus colTab im aktuellen GState (curGs) setzen.
+ * what waehlt Flaeche (0), Linie (1) oder Text (2). shade
+ * hellt auf (positiv, Richtung Weiss) oder dunkelt ab
+ * (negativ, Richtung Schwarz), in Sechzehnteln. Im 16-Farben-
+ * Modus gibt es nur eine Stufe: ab shade -6 wird der dunklere
+ * Ersatzindex genommen, Aufhellen faellt weg. Rueckgabe: keine,
+ * Wirkung ist der geaenderte GState. */
 static void
 SetCol(byte c, word what, sword shade)
 {
     word r, g, b;
+    /* Echtfarben: RGB-Werte holen und je nach shade mischen.
+     * Abdunkeln skaliert mit (16+shade)/16, Aufhellen nimmt
+     * shade/16 des Wegs bis 255. */
     if (sRgb) {
         r = colTab[c][1];
         g = colTab[c][2];
@@ -628,6 +857,8 @@ SetCol(byte c, word what, sword shade)
         if (what == 0) GrSetAreaColor(curGs, CF_RGB, (byte) r, (byte) g, (byte) b);
         else if (what == 1) GrSetLineColor(curGs, CF_RGB, (byte) r, (byte) g, (byte) b);
         else GrSetTextColor(curGs, CF_RGB, (byte) r, (byte) g, (byte) b);
+    /* 16 Farben: nur der Index zaehlt, starkes Abdunkeln nimmt
+     * den Ersatzindex aus darkIdx. */
     } else {
         r = colTab[c][0];
         if (shade <= -6) r = darkIdx[r];
@@ -637,10 +868,14 @@ SetCol(byte c, word what, sword shade)
     }
 }
 
+/* Kurzformen: Flaechen-, Linien- und Textfarbe ohne Schattierung. */
 #define GArea(c)        SetCol((c), 0, 0)
 #define GLine(c)        SetCol((c), 1, 0)
 #define GText(c)        SetCol((c), 2, 0)
 
+/* Schrift im GState setzen: URW Sans in der Groesse size
+ * (Punkte), fett oder normal. MakeWWFixed macht aus der Zahl
+ * den Festkomma-Wert, den GEOS fuer Groessen erwartet. */
 static void
 Font(word size, Boolean bold)
 {
@@ -649,20 +884,33 @@ Font(word size, Boolean bold)
     else GrSetTextStyle(curGs, 0, TS_BOLD);
 }
 
+/* Zahl v als Dezimaltext nach buf schreiben (ohne Vorzeichen),
+ * mit Nullbyte am Ende. Rueckgabe ist die Stellenzahl, damit
+ * Aufrufer dahinter weiterschreiben koennen (Prozent, Schraeg-
+ * strich). buf muss fuer die Zahl reichen; die Aufrufer nehmen
+ * kleine Puffer, weil nur kleine Werte vorkommen. */
 static word
 UtoA(word v, char *buf)
 {
     char t[6];
     word n = 0, i;
+    /* Ziffern rueckwaerts erzeugen (Rest durch 10), die do-Schleife
+     * sorgt dafuer, dass auch die 0 eine Ziffer bekommt. */
     do {
         t[n++] = (char) ('0' + v % 10);
         v /= 10;
     } while (v);
+    /* Rueckwaerts erzeugte Ziffern in die richtige Reihenfolge
+     * drehen und mit Nullbyte abschliessen. */
     for (i = 0; i < n; i++) buf[i] = t[n - 1 - i];
     buf[n] = 0;
     return n;
 }
 
+/* Text der Laenge len so zeichnen, dass er um cx zentriert ist:
+ * Breite messen und um die halbe Breite links anfangen. y wird
+ * unveraendert an GrDrawText gegeben. Schrift und Textfarbe
+ * muessen vorher im GState gesetzt sein. */
 static void
 TextCentered(sword cx, sword y, const char *s, word len)
 {
@@ -670,10 +918,17 @@ TextCentered(sword cx, sword y, const char *s, word len)
     GrDrawText(curGs, cx - (sword) (w / 2), y, s, len);
 }
 
+/* Das n-te Feld einer Liste mit senkrechten Strichen als
+ * Trenner (so stehen die Bildnamen in StrLevelNames). Gibt
+ * einen Zeiger in die Zeichenkette zurueck und die Feldlaenge
+ * in len; kopiert wird nichts, das Feld ist nicht nullterminiert.
+ * Gibt es das Feld nicht, kommt das leere Ende zurueck. */
 /* n-tes Feld aus "a|b|c" */
 static const char *
 Field(const char *s, word n, word *len)
 {
+    /* n Trenner ueberspringen, dann bis zum naechsten Trenner
+     * oder Stringende zaehlen. */
     while (n && *s) {
         if (*s++ == '|') n--;
     }
@@ -682,11 +937,20 @@ Field(const char *s, word n, word *len)
     return s;
 }
 
+/* Ueberlappen sich zwei Rechtecke (links/oben/rechts/unten)?
+ * Beruehren an der Kante zaehlt nicht als Ueberlappung. Damit
+ * entscheidet PaintRect, welche Teile ueberhaupt zu malen sind. */
 #define OVERLAP(l1, t1, r1, b1, l2, t2, r2, b2) \
     ((l1) < (r2) && (l2) < (r1) && (t1) < (b2) && (t2) < (b1))
 
 /* ---------- Sand ---------- */
 
+/* Feste, von der Lage abhaengige Schattierung eines Korns, damit
+ * der Sand in Echtfarben nicht flach wirkt: eine einfache
+ * Mischformel aus x und y liefert 0..7, nur die Werte 0 und 5
+ * geben -3 bzw. +3, der Rest bleibt unveraendert. Weil sie nur
+ * von der Lage abhaengt, flackert ein Korn nicht beim Neumalen.
+ * Im 16-Farben-Modus wirkt sie nicht (siehe SetCol). */
 /* Koerner haben je nach Lage eine leicht andere Toenung (nur RGB) */
 static sword
 Speckle(word x, word y)
@@ -695,6 +959,9 @@ Speckle(word x, word y)
     return (h == 0) ? -3 : (h == 5) ? 3 : 0;
 }
 
+/* Ein Korn an Bildposition x/y mit Farbe v als GRAIN mal GRAIN
+ * grosses Quadrat malen; leere Koerner (v = 0) bekommen die
+ * Hintergrundfarbe des Bildes und keine Schattierung. */
 static void
 GrainAt(word x, word y, byte v)
 {
@@ -703,10 +970,19 @@ GrainAt(word x, word y, byte v)
     GrFillRect(curGs, px, py, px + GRAIN, py + GRAIN);
 }
 
+/* Alle Koerner malen, die das Rechteck (in Fensterpunkten)
+ * beruehrt, und shown dabei auf den neuen Stand bringen.
+ * Aufrufer ist PaintRect mit dem schon aufs Bild begrenzten
+ * Rechteck. In Echtfarben wird jedes farbige Korn einzeln
+ * gemalt (wegen der Schattierung), sonst werden gleichfarbige
+ * Laeufe einer Zeile als ein Rechteck gefuellt. */
 /* Koerner im Rechteck (Bildpunkte) zeichnen */
 static void
 PaintGrains(sword l, sword t, sword r, sword b)
 {
+    /* Rechteck in Korn-Koordinaten umrechnen (r-1/b-1, weil
+     * rechts/unten nicht mehr dazugehoeren) und aufs Bild
+     * begrenzen. */
     sword x0 = (l - PIC_X) / GRAIN, x1 = (r - 1 - PIC_X) / GRAIN;
     sword y0 = (t - PIC_Y) / GRAIN, y1 = (b - 1 - PIC_Y) / GRAIN;
     sword x, y, run;
@@ -716,6 +992,8 @@ PaintGrains(sword l, sword t, sword r, sword b)
     if (t < PIC_Y) y0 = 0;
     if (x1 >= GW) x1 = GW - 1;
     if (y1 >= GH) y1 = GH - 1;
+    /* Zeile fuer Zeile: shown gleich mitfuehren, damit
+     * RedrawStep spaeter nur echte Aenderungen neu malt. */
     for (y = y0; y <= y1; y++) {
         x = x0;
         while (x <= x1) {
@@ -726,6 +1004,8 @@ PaintGrains(sword l, sword t, sword r, sword b)
                 x++;
                 continue;
             }
+            /* Gleichfarbigen Lauf bis zum Farbwechsel oder
+             * Zeilenende verlaengern und als ein Rechteck fuellen. */
             /* gleiche Farbe am Stueck */
             run = x + 1;
             while (run <= x1 && gGrid[y][run] == v) {
@@ -742,6 +1022,12 @@ PaintGrains(sword l, sword t, sword r, sword b)
 
 /* ---------- Eimer ---------- */
 
+/* Eimer von der Seite, wie er auf dem Band faehrt, linke obere
+ * Ecke x/y, Farbe col, Fuellstand fill von cap Koernern. Der
+ * Koerper ist ein Trapez (oben breiter als unten), dazu dunkle
+ * Kontur, Glanzstreifen, Rand als Ellipse mit dunkler Oeffnung
+ * und darin der Sand. Alle Masse sind von Hand auf die 32 mal
+ * 32 Punkte des Bandeimers abgestimmt. */
 /* Eimer von der Seite (auf dem Band): Rand oben, Fuellstand innen */
 static void
 BucketSide(sword x, sword y, byte col, word fill, word cap)
@@ -749,6 +1035,7 @@ BucketSide(sword x, sword y, byte col, word fill, word cap)
     Point p[4];
     sword h;
 
+    /* Trapez-Eckpunkte: oben bei y+8, unten schmaler bei y+31. */
     p[0].P_x = x + 2;  p[0].P_y = y + 8;
     p[1].P_x = x + 30; p[1].P_y = y + 8;
     p[2].P_x = x + 26; p[2].P_y = y + 31;
@@ -765,6 +1052,9 @@ BucketSide(sword x, sword y, byte col, word fill, word cap)
     GrFillEllipse(curGs, x, y + 2, x + 32, y + 15);
     SetCol(col, 0, -8);
     GrFillEllipse(curGs, x + 4, y + 4, x + 28, y + 13);
+    /* Sand in der Oeffnung: Die Ellipse waechst mit dem
+     * Fuellstand, h ist der Anteil von 10 Punkten Hoehe.
+     * fill/cap werden geprueft, damit nicht durch 0 geteilt wird. */
     /* Sand im Eimer */
     if (fill && cap) {
         h = (sword) ((dword) fill * 10 / cap);
@@ -777,10 +1067,17 @@ BucketSide(sword x, sword y, byte col, word fill, word cap)
     GrDrawEllipse(curGs, x, y + 2, x + 31, y + 14);
 }
 
+/* Eimer im Brettfeld an x/y mit Farbe col. open heisst: von oben
+ * gesehen mit Oeffnung, also anklickbar; sonst umgedreht mit dem
+ * Boden oben. Beides sind uebereinandergelegte Ellipsen bzw.
+ * abgerundete Rechtecke in abgestuften Schattierungen derselben
+ * Farbe; die Versaetze erzeugen Licht und Schatten von Hand. */
 /* Eimer im Brett. open: von oben gesehen (Oeffnung), sonst umgedreht */
 static void
 BucketTop(sword x, sword y, byte col, Boolean open)
 {
+    /* Offen: Schatten, Rand, dunkle Innenseite und tiefste Stelle,
+     * dazu eine schwarze Kontur, damit er sich abhebt. */
     if (open) {
         SetCol(col, 0, -9);
         GrFillEllipse(curGs, x + 4, y + 4, x + 40, y + 40);
@@ -792,6 +1089,8 @@ BucketTop(sword x, sword y, byte col, Boolean open)
         GrFillEllipse(curGs, x + 12, y + 14, x + 30, y + 32);
         GLine(CL_BLACK);
         GrDrawEllipse(curGs, x + 3, y + 3, x + 37, y + 37);
+    /* Umgedreht: gewoelbter Boden mit Lichtfleck oben links und
+     * dunkler Kontur; keine Oeffnung, also nicht anklickbar. */
     } else {
         /* Boden oben, gewoelbt: Kuppel mit Henkel-Ansatz */
         SetCol(col, 0, -9);
@@ -809,6 +1108,11 @@ BucketTop(sword x, sword y, byte col, Boolean open)
     }
 }
 
+/* Eisblock im Brettfeld an x/y mit der Zahl n: wie viele Eimer
+ * noch aufs Band muessen, bis er taut. Zwei abgerundete
+ * Rechtecke als Kante und Flaeche, zwei weisse Glanzstriche und
+ * die Zahl mit Schatten (erst dunkel um einen Punkt versetzt,
+ * dann weiss darueber). */
 static void
 IceAt(sword x, sword y, byte n)
 {
@@ -832,6 +1136,11 @@ IceAt(sword x, sword y, byte n)
 
 /* ---------- Band ---------- */
 
+/* Band mit den Eimern darauf malen, aber nur, soweit das
+ * Rechteck l/t/r/b den Bandstreifen beruehrt. Liest den
+ * Bandzustand aus slogic.h (sColor/sFill/sCap/sStream) und
+ * SlotX fuer die Lage jedes Platzes. Der GState wird gesichert
+ * und auf den Bandstreifen beschnitten, danach wiederhergestellt. */
 static void
 PaintBand(sword l, sword t, sword r, sword b)
 {
@@ -840,6 +1149,9 @@ PaintBand(sword l, sword t, sword r, sword b)
     word  pct, len;
     char  buf[6];
 
+    /* Gar nicht betroffen: nichts tun. Sonst Clip auf den
+     * Bandstreifen setzen, damit Eimer am Rand sauber abgeschnitten
+     * werden, und Schiene plus Bandflaeche fuellen. */
     if (!OVERLAP(l, t, r, b, CLIP_L, BK_AREA_T, CLIP_R, BK_AREA_B)) return;
     GrSaveState(curGs);
     GrSetClipRect(curGs, PCT_INTERSECTION, CLIP_L, BK_AREA_T, CLIP_R, BK_AREA_B);
@@ -847,17 +1159,25 @@ PaintBand(sword l, sword t, sword r, sword b)
     GrFillRect(curGs, CLIP_L, BAND_T - 2, CLIP_R, BAND_B + 2);
     GArea(CL_BAND);
     GrFillRect(curGs, CLIP_L, BAND_T, CLIP_R, BAND_B);
+    /* Jeden belegten Platz malen, dessen Eimer das Rechteck
+     * beruehrt; leere Plaetze und ferne Eimer auslassen. */
     Font(10, TRUE);
     for (i = 0; i < SLOTS; i++) {
         if (!sColor[i]) continue;
         x = PIC_X + SlotX(i);
         if (!OVERLAP(l, t, r, b, x - 2, BK_AREA_T, x + BK_W + 2, BK_AREA_B)) continue;
+        /* Rieselt gerade Sand in diesen Eimer, einen Strahl in
+         * seiner Farbe vom Bildunterrand zur Oeffnung malen;
+         * sStream ist die Spalte, aus der zuletzt Sand floss. */
         if (sStream[i] >= 0) {                  /* Sand rieselt */
             sx = PIC_X + sStream[i] * GRAIN;
             GArea(sColor[i]);
             GrFillRect(curGs, sx, PIC_Y + PIC_H, sx + 3, BK_T + 8);
             GrFillRect(curGs, sx + 1, BK_T + 4, sx + 4, BK_T + 10);
         }
+        /* Eimer selbst und darunter der Fuellstand in Prozent
+         * (ganzzahlig abgeschnitten; sCap ist bei belegtem Platz
+         * groesser als 0). */
         BucketSide(x, BK_T, sColor[i], sFill[i], sCap[i]);
         pct = (word) ((dword) sFill[i] * 100 / sCap[i]);
         len = UtoA(pct, buf);
@@ -870,6 +1190,9 @@ PaintBand(sword l, sword t, sword r, sword b)
 
 /* ---------- rechte Seite ---------- */
 
+/* Ueberschrift rechts oben: "Bild n" und darunter der Bildname
+ * aus StrLevelNames. sLevel ist nullbasiert, angezeigt wird
+ * sLevel+1. Der Name wird auf 30 Zeichen begrenzt. */
 static void
 PaintHeader(void)
 {
@@ -877,6 +1200,8 @@ PaintHeader(void)
     word        n, len;
     const char *p;
 
+    /* "Bild " kopieren und die Nummer direkt dahinter schreiben;
+     * UtoA liefert die Stellenzahl fuer die Gesamtlaenge. */
     strcpy(buf, STR(@StrLevel));
     n = strlen(buf);
     n += UtoA(sLevel + 1, buf + n);
@@ -890,6 +1215,9 @@ PaintHeader(void)
     TextCentered(PANEL_CX, 34, p, len);
 }
 
+/* Zaehler der belegten Bandplaetze als "n/5" in einem
+ * abgerundeten Kasten. Waehrend sFlash laeuft (Band voll
+ * gemeldet), ist der Kasten rotbraun statt dunkelblau. */
 static void
 PaintCounter(void)
 {
@@ -908,6 +1236,11 @@ PaintCounter(void)
     TextCentered((CNT_L + CNT_R) / 2, CNT_T + 4, buf, n);
 }
 
+/* Ein Brettfeld (Zeile r, Spalte c) malen: erst Hintergrund,
+ * dann je nach Brettdaten Mauer, leeres Feld, Eis oder Eimer
+ * (offen/umgedreht nach bOpen), zuletzt der Tastatur-Rahmen,
+ * wenn die Auswahl sichtbar ist und auf diesem Feld steht.
+ * Zeilen ab gRows bleiben leerer Hintergrund. */
 static void
 PaintCell(byte r, byte c)
 {
@@ -927,6 +1260,9 @@ PaintCell(byte r, byte c)
         if (bIce[r][c]) IceAt(x, y, bIce[r][c]);
         else if (bColor[r][c]) BucketTop(x, y, bColor[r][c], bOpen[r][c]);
     }
+    /* Auswahlrahmen in Gelb, drei Punkte dick; die Linienstaerke
+     * wird danach wieder auf 1 zurueckgesetzt, damit andere
+     * Zeichnungen nicht dick werden. */
     if (sCurShown && r == sCurR && c == sCurC) {
         GLine(CL_CURSOR);
         GrSetLineWidth(curGs, MakeWWFixed(3));
@@ -935,6 +1271,9 @@ PaintCell(byte r, byte c)
     }
 }
 
+/* Brettflaeche rechts unten malen: Hintergrund und alle Felder,
+ * die das Rechteck l/t/r/b beruehrt. Felder ausserhalb werden
+ * gar nicht erst gemalt. */
 static void
 PaintBoard(sword l, sword t, sword r, sword b)
 {
@@ -952,18 +1291,26 @@ PaintBoard(sword l, sword t, sword r, sword b)
 
 /* ---------- Kasten ---------- */
 
+/* Soll der Meldungskasten stehen? In der Pause und in jedem
+ * Zustand ausser laufendem Spiel. Rueckgabe als Boolean. */
 static Boolean
 BoxWanted(void)
 {
     return (sPaused || sState != ST_PLAY);
 }
 
+/* Meldungskasten ueber dem Bild malen. Die drei Zeilen kommen
+ * aus den Text-Ressourcen: Ueberschrift, optional eine zweite
+ * Zeile (s2, sonst 0) und die Tasten-Erklaerung. Welcher Fall
+ * gilt, entscheiden sPaused, sState und sOverFull. */
 static void
 PaintBox(void)
 {
     const char *s1, *s2 = 0, *s3;
     sword       cx = (BOX_L + BOX_R) / 2;
 
+    /* Texte je Lage waehlen: Pause, geschafft, alle Bilder
+     * geschafft oder verstopft (mit Grund nach sOverFull). */
     if (sPaused) {
         s1 = STR(@StrPause);
         s3 = STR(@StrPauseKey);
@@ -979,6 +1326,8 @@ PaintBox(void)
         s2 = sOverFull ? STR(@StrOverFull) : STR(@StrOverIce);
         s3 = STR(@StrAgainKey);
     }
+    /* Kasten mit Rand, dann die Zeilen zentriert in absteigender
+     * Schriftgroesse; die zweite Zeile nur, wenn es sie gibt. */
     GArea(CL_BOXD);
     GrFillRoundRect(curGs, BOX_L, BOX_T, BOX_R, BOX_B, 10);
     GArea(CL_BOX);
@@ -997,11 +1346,20 @@ PaintBox(void)
 
 /* ---------- alles in einem Rechteck ---------- */
 
+/* Alles malen, was im Rechteck l/t/r/b liegt, in fester
+ * Reihenfolge: Hintergrund, Bild mit Rahmen, Band, Hinweis,
+ * rechte Seite und zuletzt der Meldungskasten darueber. Jeder
+ * Teil wird nur gemalt, wenn er das Rechteck beruehrt; den
+ * Beschnitt aufs Rechteck macht der Aufrufer (Clip/Maske).
+ * Das ist die einzige Malfunktion fuer ganze Flaechen, sowohl
+ * fuer MSG_VIS_DRAW als auch fuer gezieltes Neuzeichnen. */
 static void
 PaintRect(sword l, sword t, sword r, sword b)
 {
     const char *s;
 
+    /* Hintergrund fuellen, dann Bildrahmen (dunkle Kante, helle
+     * Flaeche) und darin die Koerner des betroffenen Ausschnitts. */
     GArea(CL_BG);
     GrFillRect(curGs, l, t, r, b);
     /* Bild mit Rahmen */
@@ -1019,6 +1377,8 @@ PaintRect(sword l, sword t, sword r, sword b)
                         b < PIC_Y + PIC_H ? b : PIC_Y + PIC_H);
         }
     }
+    /* Band, Hinweiszeile (bei sFlash die Band-voll-Meldung in
+     * Warnfarbe) und die rechte Seite, je nur bei Beruehrung. */
     PaintBand(l, t, r, b);
     /* Hinweis unten links */
     if (OVERLAP(l, t, r, b, 0, HINT_Y - 2, PANEL_L, VIEW_H)) {
@@ -1034,6 +1394,9 @@ PaintRect(sword l, sword t, sword r, sword b)
     if (BoxWanted() && OVERLAP(l, t, r, b, BOX_L, BOX_T, BOX_R, BOX_B)) PaintBox();
 }
 
+/* Rechteck gezielt neu zeichnen: GState sichern, Clip genau auf
+ * das Rechteck setzen, PaintRect malen lassen, GState wieder
+ * herstellen. So bleibt alles ausserhalb unberuehrt. */
 /* Rechteck neu zeichnen, mit Clip */
 static void
 RedrawRect(sword l, sword t, sword r, sword b)
@@ -1044,6 +1407,11 @@ RedrawRect(sword l, sword t, sword r, sword b)
     GrRestoreState(curGs);
 }
 
+/* Direktes Zeichnen ausserhalb von MSG_VIS_DRAW vorbereiten:
+ * eigenen GState fuer das Spielfeld anfordern und die
+ * Verschiebung um orgX/orgY setzen, damit dieselben Koordinaten
+ * wie in PaintRect gelten. Rueckgabe FALSE, wenn kein GState zu
+ * bekommen war; dann darf nicht gezeichnet werden. */
 /* Direkt zeichnen (ausserhalb von MSG_VIS_DRAW) */
 static Boolean
 BeginDirect(void)
@@ -1054,6 +1422,8 @@ BeginDirect(void)
     return TRUE;
 }
 
+/* Gegenstueck zu BeginDirect: GState zerstoeren und curGs
+ * loeschen, damit niemand versehentlich damit weiterzeichnet. */
 static void
 EndDirect(void)
 {
@@ -1061,6 +1431,9 @@ EndDirect(void)
     curGs = NullHandle;
 }
 
+/* Momentaufnahme des Bandes fuer den naechsten Schritt merken:
+ * welcher Platz belegt war, wo sein Eimer stand und wie der
+ * Zaehler stand. RedrawStep vergleicht damit, was sich bewegt hat. */
 static void
 RememberBand(void)
 {
@@ -1072,6 +1445,10 @@ RememberBand(void)
     drawnBusy = sBusy;
 }
 
+/* Ganzes Fenster neu malen und die Band-Momentaufnahme
+ * auffrischen. Auch wenn kein GState zu bekommen war, wird die
+ * Momentaufnahme gesetzt, damit der naechste Schritt nicht mit
+ * veralteten Positionen vergleicht. */
 /* Alles neu */
 static void
 RedrawAll(void)
@@ -1083,6 +1460,11 @@ RedrawAll(void)
     RememberBand();
 }
 
+/* Nach einem Spielschritt nur die Aenderungen malen: Koerner,
+ * deren Farbe sich gegenueber shown geaendert hat, die
+ * Bandstreifen um bewegte/erschienene/verschwundene Eimer und
+ * den Zaehler, wenn sich die Belegung geaendert hat. Das haelt
+ * das Neuzeichnen klein und flackerfrei. */
 /* Nach einem Schritt: geaenderte Koerner, bewegte Eimer, Zaehler */
 static void
 RedrawStep(void)
@@ -1091,6 +1473,8 @@ RedrawStep(void)
     byte  i, v;
     sword ox, nx, l, r;
 
+    /* Ohne GState nichts malen. Sonst das ganze Bild mit shown
+     * vergleichen und nur geaenderte Koerner einzeln malen. */
     if (!BeginDirect()) return;
     for (y = 0; y < GH; y++) {
         for (x = 0; x < GW; x++) {
@@ -1101,6 +1485,12 @@ RedrawStep(void)
             }
         }
     }
+    /* Bandeimer: Plaetze ohne Eimer vorher und nachher auslassen.
+     * Bewegt sich ein Eimer nur wenig nach rechts (weniger als
+     * 8 Punkte, also ein normaler Schritt), genuegt ein Streifen
+     * von der alten bis zur neuen Lage. Sonst (erschienen,
+     * verschwunden oder am Bandende umgebrochen) alte und neue
+     * Lage getrennt neu malen. */
     for (i = 0; i < SLOTS; i++) {
         if (!drawnHad[i] && !sColor[i]) continue;
         ox = drawnX[i];
@@ -1114,11 +1504,17 @@ RedrawStep(void)
             if (sColor[i]) RedrawRect(nx - 2, BK_AREA_T, nx + BK_W + 2, BK_AREA_B);
         }
     }
+    /* Zaehler nur bei geaenderter Belegung, dann GState
+     * freigeben und Momentaufnahme fuer den naechsten Schritt. */
     if (drawnBusy != sBusy) RedrawRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
     EndDirect();
     RememberBand();
 }
 
+/* Brett und Zaehler neu malen, z. B. nachdem ein Eimer aufs Band
+ * ging oder Eis getaut ist. drawnBusy wird mitgezogen, weil der
+ * Zaehler gerade gemalt wurde; die Band-Momentaufnahme bleibt,
+ * damit RedrawStep die Eimerbewegung noch sieht. */
 static void
 RedrawBoard(void)
 {
@@ -1130,6 +1526,8 @@ RedrawBoard(void)
     drawnBusy = sBusy;
 }
 
+/* Nur ein Brettfeld neu malen, etwa wenn der Auswahlrahmen
+ * weiterwandert oder verschwindet. */
 static void
 RedrawCell(byte r, byte c)
 {
@@ -1140,6 +1538,8 @@ RedrawCell(byte r, byte c)
     }
 }
 
+/* Hinweiszeile und Zaehler neu malen; beide haengen an sFlash
+ * (Text und Zaehlerfarbe wechseln mit der Band-voll-Meldung). */
 static void
 RedrawHint(void)
 {
@@ -1150,6 +1550,8 @@ RedrawHint(void)
     }
 }
 
+/* Nur den Meldungskasten neu malen. Zum Wegmalen (Pause aus)
+ * reicht das nicht, dafuer nimmt SetPause RedrawAll. */
 static void
 RedrawBox(void)
 {
@@ -1165,6 +1567,11 @@ RedrawBox(void)
  *              Ablauf
  ***********************************************************************/
 
+/* Einen einmaligen Timer stellen, der nach 2 Timer-Einheiten
+ * MSG_GS_TICK ans Spielfeld schickt (ein Spielschritt dauert
+ * laut README 1/30 Sekunde). Laeuft schon einer, passiert
+ * nichts, damit sich keine Timer stapeln. sTimer/sTimerId
+ * merken ihn zum Anhalten beim Beenden. */
 static void
 ArmTimer(void)
 {
@@ -1175,12 +1582,20 @@ ArmTimer(void)
     }
 }
 
+/* Klangnummer an den Prozess schicken (@send, ohne Warten);
+ * abgespielt wird dort, wo die Handles angelegt wurden. */
 static void
 Snd(word snd)
 {
     @send process::MSG_GS_SOUND(snd);
 }
 
+/* Bildwahl-Menue auf den Stand bringen: erreichte Bilder
+ * (bis sMaxLevel) bedienbar, der Rest ausgegraut, und die
+ * Auswahl auf das laufende Bild setzen. Die Eintraege stehen
+ * als optr-Liste, weil es keine Tabelle der Objekte gibt;
+ * VUM_DELAYED_VIA_UI_QUEUE laesst die Oberflaeche die Aenderung
+ * verzoegert ueber ihre Warteschlange ausfuehren. */
 static void
 UpdateLevelMenu(void)
 {
@@ -1201,6 +1616,9 @@ UpdateLevelMenu(void)
     @call GSLevelList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sLevel, FALSE);
 }
 
+/* Ressourcen-Chunk mit den Daten des Bildes n (0-basiert)
+ * zurueckgeben. Der Standardfall ist Bild 12; StartLevel
+ * begrenzt n vorher, sodass hier nichts anderes ankommt. */
 static optr
 LevelChunk(word n)
 {
@@ -1220,6 +1638,13 @@ LevelChunk(word n)
     }
 }
 
+/* Bild n von vorn starten: Nummer begrenzen, Zufallsstart aus
+ * der Timeruhr setzen (ungerade gemacht, damit er nie 0 ist),
+ * Bilddaten aus dem Chunk in die Spiellogik laden (setzt Bild,
+ * Brett und leeres Band), Zustand auf laufend, Pause und
+ * Band-voll-Meldung loeschen, Auswahlzeile ins Brett holen,
+ * Menue und Fenster auffrischen. Der Timer startet erst, wenn
+ * der erste Eimer aufs Band geht. */
 /* Bild laden, Band leer */
 static void
 StartLevel(word n)
@@ -1236,6 +1661,11 @@ StartLevel(word n)
     RedrawAll();
 }
 
+/* Pause ein- oder ausschalten. Ohne Aenderung oder beim
+ * Pausieren ausserhalb des laufenden Spiels passiert nichts.
+ * Pause zeigt den Kasten; Weiter malen alles neu (Kasten weg),
+ * setzt die Schritt-Uhr zurueck, damit die Pausenzeit nicht als
+ * Spielzeit zaehlt, und stellt den Timer neu. */
 static void
 SetPause(Boolean on)
 {
@@ -1252,6 +1682,10 @@ SetPause(Boolean on)
     }
 }
 
+/* Weiter nach dem Meldungskasten, je nach Zustand: geschafft
+ * geht zum naechsten Bild (nach dem letzten zum Gewonnen-
+ * Kasten), verstopft wiederholt dasselbe Bild, gewonnen faengt
+ * wieder bei Bild 1 an. Im laufenden Spiel tut es nichts. */
 /* Taste oder Klick im Kasten: weiter */
 static void
 Continue(void)
@@ -1274,17 +1708,31 @@ Continue(void)
     }
 }
 
+/* Eimer in Zeile r, Spalte c aufs Band schicken (Maus oder
+ * Tastatur). Prueft Lage und Zustand, laesst die Spiellogik
+ * (SendBucket) entscheiden und reagiert auf deren Antwort:
+ * Band voll zeigt die Meldung mit sFlash und stellt den Timer,
+ * damit sie wieder verschwindet; kein Weg gibt nur den
+ * Geht-nicht-Klang; Erfolg malt das Brett neu, startet die
+ * Schritt-Uhr falls noetig und stellt den Timer. */
 /* Eimer im Brett anklicken / mit der Tastatur waehlen */
 static void
 Send(byte r, byte c)
 {
     byte    res, rr, cc, ice[BROWS][BCOLS];
 
+    /* Nur im laufenden, nicht pausierten Spiel und nur auf einem
+     * Feld mit Eimer ohne Eis. Ob er einen Weg nach oben hat und
+     * ob das Band Platz hat, entscheidet SendBucket. Vorher den
+     * Eisstand kopieren, um getautes Eis zu erkennen. */
     if (sState != ST_PLAY || sPaused) return;
     if (r >= gRows || c >= BCOLS || !bColor[r][c] || bIce[r][c]) return;
     for (rr = 0; rr < BROWS; rr++) {
         for (cc = 0; cc < BCOLS; cc++) ice[rr][cc] = bIce[rr][cc];
     }
+    /* Schicken lassen: SEND_FULL heisst Band voll (Meldung fuer
+     * 30 Schritte zeigen, Klang, Hinweis neu malen, Timer stellen,
+     * damit sFlash herunterzaehlt), jede andere Ablehnung nur Klang. */
     res = SendBucket(r, c);
     if (res == SEND_FULL) {
         sFlash = 30;
@@ -1297,6 +1745,9 @@ Send(byte r, byte c)
         Snd(SND_NOPE);
         return;
     }
+    /* Eis getaut? SendBucket hat jeden Eiszaehler um eins
+     * gesenkt; stand vorher eine 1, ist dieser Block jetzt weg,
+     * dann gibt es den Eis-Klang statt des Schick-Klangs. */
     /* Eis getaut? */
     res = 0;
     for (rr = 0; rr < gRows; rr++) {
@@ -1305,6 +1756,10 @@ Send(byte r, byte c)
         }
     }
     Snd(res ? SND_ICE : SND_SEND);
+    /* Brett neu malen (Eimer weg, Eis geaendert, neue offene
+     * Eimer) und die Schritt-Uhr starten, falls der Timer nicht
+     * schon laeuft; sonst wuerde die Wartezeit als Spielzeit
+     * nachgeholt. */
     RedrawBoard();
     if (sLast == 0 || !sTimerPending) {
         sLast = TimerGetCount();
@@ -1313,6 +1768,12 @@ Send(byte r, byte c)
     ArmTimer();
 }
 
+/* Ereignisse aus Step (Bitmaske ev) in Spielzustand, Klaenge und
+ * Neuzeichnen uebersetzen. Geschafft hat Vorrang und schaltet
+ * das naechste Bild frei; verstopft setzt den Grund fuer den
+ * Kastentext (Band voll oder noch ein offener Eimer heisst
+ * "verstopft", sonst "kein Eimer kommt mehr frei"); ein voll
+ * gewordener Eimer gibt nur seinen Klang. */
 /* Ereignisse eines Schritts */
 static void
 HandleEvents(word ev)
@@ -1339,29 +1800,46 @@ HandleEvents(word ev)
  *              Spielfeld
  ***********************************************************************/
 
+/* Groesse des Spielfelds: immer das feste Fenster VIEW_W mal
+ * VIEW_H, als ein Wert verpackt zurueckgegeben. */
 @method GSFieldClass, MSG_VIS_RECALC_SIZE
 {
     return MAKE_SIZE_DWORD(VIEW_W, VIEW_H);
 }
 
+/* Von GEOS gefordertes Neuzeichnen, etwa nach dem Oeffnen oder
+ * wenn ein verdeckter Teil wieder sichtbar wird. Der uebergebene
+ * GState wird gesichert, um die Spielfeld-Ecke verschoben und
+ * am Ende wiederhergestellt; gemalt wird nur die Maskenflaeche,
+ * also der wirklich ungueltige Ausschnitt. */
 @method GSFieldClass, MSG_VIS_DRAW
 {
     Rectangle mb;
 
+    /* Ecke des Spielfelds merken (fuer Maus und direktes
+     * Zeichnen) und den GState als curGs uebernehmen. */
     orgX = pself->VI_bounds.R_left;
     orgY = pself->VI_bounds.R_top;
     curGs = gstate;
     GrSaveState(gstate);
     GrApplyTranslation(gstate, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    /* Ungueltiges Rechteck holen; rechts/unten sind einschliessend,
+     * PaintRect will sie ausschliessend, darum plus 1. Leere
+     * Maske heisst: nichts zu malen. */
     GrGetMaskBounds(gstate, &mb);
     if (mb.R_right > mb.R_left && mb.R_bottom > mb.R_top) {
         PaintRect(mb.R_left, mb.R_top, mb.R_right + 1, mb.R_bottom + 1);
     }
+    /* GState zuruecksetzen, curGs loeschen und die Bandlage als
+     * gezeichnet merken, damit RedrawStep richtig vergleicht. */
     GrRestoreState(gstate);
     curGs = NullHandle;
     RememberBand();
 }
 
+/* Spielfeld ist sichtbar geworden: Oberklasse arbeiten lassen
+ * und per MSG_GS_GRAB Fokus und Ziel anfordern, damit Tasten
+ * gleich hier ankommen. */
 /* Fenster ist da: Tastatur gleich ans Spielfeld */
 @method GSFieldClass, MSG_VIS_OPEN
 {
@@ -1369,6 +1847,8 @@ HandleEvents(word ev)
     @send GSField::MSG_GS_GRAB();
 }
 
+/* Hauptfenster nach vorn holen und der Ansicht Tastatur-Fokus
+ * und Nachrichten-Ziel exklusiv geben. */
 @method GSFieldClass, MSG_GS_GRAB
 {
     @call GSPrimary::MSG_GEN_BRING_TO_TOP();
@@ -1376,33 +1856,46 @@ HandleEvents(word ev)
     @call GSView::MSG_META_GRAB_TARGET_EXCL();
 }
 
+/* Bild aus dem Menue gewaehlt (selection): hoechstens das
+ * erreichte Bild zulassen und es starten. Wird auch beim
+ * Programmstart mit sMaxLevel geschickt. */
 @method GSFieldClass, MSG_GS_SET_LEVEL
 {
     if (selection > sMaxLevel) selection = sMaxLevel;
     StartLevel(selection);
 }
 
+/* Bild von vorn (Menue-Eintrag): dasselbe Bild neu laden. */
 @method GSFieldClass, MSG_GS_RESTART
 {
     StartLevel(sLevel);
 }
 
+/* Pause umschalten (Menue-Eintrag). */
 @method GSFieldClass, MSG_GS_PAUSE
 {
     SetPause(!sPaused);
 }
 
+/* Fokus verloren: nur pausieren, wenn gerade Eimer auf dem Band
+ * laufen; sonst bewegt sich nichts und Pause waere stoerend. */
 @method GSFieldClass, MSG_GS_FOCUS_LOST
 {
     if (sState == ST_PLAY && sBusy) SetPause(TRUE);
 }
 
+/* Farbmodus aus dem Menue (selection ist COL_16 oder COL_RGB):
+ * merken und alles neu malen, damit alle Farben wechseln. */
 @method GSFieldClass, MSG_GS_SET_COLORS
 {
     sRgb = (selection == COL_RGB);
     RedrawAll();
 }
 
+/* Timer-Schlag: so viele Spielschritte nachholen, wie Zeit
+ * vergangen ist, dann die Aenderungen malen und bei Bedarf den
+ * naechsten Timer stellen. Ereignisse der Schritte sammelt ev;
+ * flashWas merkt, ob die Band-voll-Meldung zu Beginn stand. */
 /* Ein Tick: so viele Schritte wie Zeit vergangen, dann zeichnen */
 @method GSFieldClass, MSG_GS_TICK
 {
@@ -1410,18 +1903,31 @@ HandleEvents(word ev)
     word  ev = 0, n;
     byte  flashWas = sFlash;
 
+    /* Dieser Timer ist verbraucht. In Pause oder nach Spielende
+     * wird kein neuer gestellt, die Kette endet hier. */
     sTimerPending = FALSE;
     if (sPaused || sState != ST_PLAY) return;
+    /* Vergangene Timer-Einheiten ansammeln, aber hoechstens 12,
+     * damit das Spiel nach einem Stocken nicht rast. Je 2
+     * Einheiten ein Schritt; der Rest bleibt in sAcc stehen.
+     * Mindestens ein Schritt laeuft immer, damit ein einzelner
+     * Timer-Schlag nie wirkungslos verpufft. */
     now = TimerGetCount();
     sAcc += (word) ((now - sLast > 12) ? 12 : now - sLast);   /* nach Stockern nicht rasen */
     sLast = now;
     n = sAcc / 2;
     sAcc -= n * 2;
     if (n < 1) n = 1;
+    /* Schritte ausfuehren und Ereignisse verodern, bis die Zeit
+     * um ist oder das Spiel endet; sFlash zaehlt je Schritt ab. */
     while (n-- && !(ev & (EV_DONE | EV_STUCK))) {
         ev |= Step();
         if (sFlash) sFlash--;
     }
+    /* Geschafft: HandleEvents malt alles neu (mit Kasten), ein
+     * Schritt-Neuzeichnen davor waere doppelt. Sonst Aenderungen
+     * malen, abgelaufene Band-voll-Meldung wegmalen und die
+     * uebrigen Ereignisse behandeln. */
     if (ev & EV_DONE) {
         HandleEvents(ev);
         return;
@@ -1430,12 +1936,25 @@ HandleEvents(word ev)
     if (flashWas && !sFlash) RedrawHint();
     HandleEvents(ev);
     if (sState != ST_PLAY) return;
+    /* Weiter nur, solange Eimer auf dem Band sind, Koerner sich
+     * bewegt haben oder die Meldung noch steht; sonst ruht das
+     * Spiel, bis der naechste Eimer geschickt wird. */
     /* weiter, solange sich etwas tut */
     if (sBusy || (ev & EV_GRAINS) || sFlash) ArmTimer();
 }
 
+/* Taste vom Inhalt (character, flags, state wie von GEOS
+ * geliefert). Pfeile bewegen die Auswahl im Brett, Leertaste
+ * und Eingabe schicken den gewaehlten Eimer bzw. gehen im
+ * Kasten weiter, P/Esc pausiert, F2/R startet neu, F1 oeffnet
+ * die Hilfe. Nicht behandelte Tasten gehen an den Inhalt zurueck,
+ * damit Menues und System sie noch sehen. */
 @method GSFieldClass, MSG_GS_KEY
 {
+    /* Taste zerlegen: lo ist das Zeichen bzw. der Steuer-Code,
+     * ctrl sagt, ob es eine Steuertaste ist (oberes Byte),
+     * first/rep unterscheiden ersten Druck und Wiederholung.
+     * oR/oC merken die alte Auswahl fuer das Neuzeichnen. */
     byte    lo = (byte) character;
     Boolean ctrl = ((character >> 8) == CS_CONTROL);
     Boolean first = (flags & CF_FIRST_PRESS) != 0;
@@ -1443,6 +1962,11 @@ HandleEvents(word ev)
     byte    oR = sCurR, oC = sCurC;
     Boolean move = FALSE;
 
+    /* Loslassen zaehlt nicht. Steuertasten: Pfeile bewegen die
+     * Auswahl innerhalb des Bretts (auch am Rand gilt es als
+     * Bewegung, damit der Rahmen erscheint), Eingabe wirkt wie
+     * Leertaste, F1 Hilfe, F2 neu, Esc Pause. Aktionen nur beim
+     * ersten Druck, damit Halten nicht mehrfach ausloest. */
     if (flags & CF_RELEASE) return;
     if (ctrl) {
         switch (lo) {
@@ -1466,6 +1990,8 @@ HandleEvents(word ev)
             if (first) SetPause(!sPaused);
             return;
         }
+    /* Normale Zeichen: Leertaste schicken/weiter, P Pause,
+     * R neu; ebenfalls nur beim ersten Druck. */
     } else {
         switch (lo) {
         case ' ':
@@ -1482,6 +2008,8 @@ HandleEvents(word ev)
             return;
         }
     }
+    /* Auswahl bewegt (Pfeile duerfen sich wiederholen): Rahmen
+     * erstmals zeigen oder altes und neues Feld neu malen. */
     if (move && (first || rep)) {
         if (!sCurShown) {
             sCurShown = TRUE;
@@ -1492,18 +2020,27 @@ HandleEvents(word ev)
         }
         return;
     }
+    /* Alles andere unbehandelt an den Inhalt weiterreichen. */
     @send GSContent::MSG_META_FUP_KBD_CHAR(character, flags, state);
 }
 
+/* Mausklick ins Spielfeld. Der Klick gilt als verarbeitet und
+ * holt den Fokus. In der Pause beendet er sie, nach Spielende
+ * geht er weiter (wie die Leertaste), sonst wird das angeklickte
+ * Brettfeld bestimmt und sein Eimer geschickt. */
 @method GSFieldClass, MSG_META_START_SELECT
 {
     sword x, y;
     byte  oR = sCurR, oC = sCurC;
 
+    /* Ecke auffrischen, Klick als verarbeitet melden und den
+     * Fokus an die Ansicht geben. */
     orgX = pself->VI_bounds.R_left;
     orgY = pself->VI_bounds.R_top;
     retVal->flags = MRF_PROCESSED;
     @send GSView::MSG_META_GRAB_FOCUS_EXCL();
+    /* Pause oder Spielende: Klick wirkt ueberall als Weiter,
+     * die Position ist dann gleichgueltig. */
     if (sPaused) {
         SetPause(FALSE);
         return;
@@ -1512,6 +2049,11 @@ HandleEvents(word ev)
         Continue();
         return;
     }
+    /* Klickposition in Brett-Koordinaten umrechnen; ausserhalb
+     * des Bretts passiert nichts. Darin Zeile/Spalte bestimmen,
+     * einen sichtbaren Tastatur-Rahmen wegmalen (die Auswahl
+     * folgt der Maus) und den Eimer schicken; ob das geht,
+     * entscheidet Send. */
     x = xPosition - orgX - BRD_X;
     y = yPosition - orgY - BRD_Y;
     if (x < 0 || y < 0 || x >= BCOLS * CELL || y >= (sword) gRows * CELL) return;
