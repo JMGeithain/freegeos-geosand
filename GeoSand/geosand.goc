@@ -44,6 +44,8 @@
 #include <input.h>
 #include <initfile.h>
 #include <sound.h>
+#include <vm.h>
+#include <file.h>
 
 /***********************************************************************
  *              Konstanten
@@ -524,6 +526,27 @@ static sword   drawnX[SLOTS];
 static Boolean drawnHad[SLOTS];
 static byte    drawnBusy;
 
+/* Gegen das Flackern: unsichtbare Zeichenflaechen (Bitmaps).
+ * Was sich oft aendert (Band mit Eimern, Brettfelder, Zaehler),
+ * wird erst in eine Bitmap gemalt und dann in einem Stueck auf
+ * den Bildschirm kopiert. So sieht man nie den leeren Grund
+ * zwischen Loeschen und Neumalen.
+ * Die Bitmaps liegen in einer temporaeren VM-Datei im Papierkorb
+ * (SP_WASTE_BASKET); sie werden beim ersten Gebrauch angelegt
+ * und beim Schliessen des Fensters (MSG_VIS_CLOSE) und beim
+ * Farbwechsel wieder freigegeben. */
+#define BUF_BAND_W  (CLIP_R - CLIP_L)          /* ganzes Band: 256 x 72 */
+#define BUF_BAND_H  (BK_AREA_B - BK_AREA_T)
+#define BUF_SMALL_W 72                          /* ein Brettfeld oder der Zaehler */
+#define BUF_SMALL_H 48
+
+static byte          sDispClass = DC_COLOR_4;  /* Art der Anzeige (DC_...) */
+static FileLongName  sBufName;                 /* Name der VM-Datei */
+static VMFileHandle  sBufFile;                 /* 0 = keine Bitmaps */
+static VMBlockHandle sBandBm, sSmallBm;        /* die beiden Bitmaps */
+static GStateHandle  sBandGs, sSmallGs;        /* zum Hineinmalen */
+static Boolean       sBufFailed;               /* Anlegen ging schief: direkt malen */
+
 /* Aktueller Grafikzustand (GState: Farben, Schrift, Clip und
  * Verschiebung fuer alle Gr...-Zeichenaufrufe). Er kommt entweder
  * von GEOS mit MSG_VIS_DRAW oder wird zum direkten Zeichnen
@@ -694,9 +717,12 @@ PlaySnd(word snd)
      * das hoechste erreichte Bild starten. @call wartet auf die
      * Antwort, @send reiht die Nachricht nur ein. */
     /* Bei 16 Farben (oder weniger) gleich "16 Farben" waehlen */
+    /* Die Anzeigeart merkt sich sDispClass auch fuer die
+     * Zeichenflaechen gegen das Flackern (Bitmap-Format). */
+    @call GSApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
+    dc = (ds.DS_displayType & DT_DISP_CLASS) >> DT_DISP_CLASS_OFFSET;
+    sDispClass = dc;
     if (!colKnown) {
-        @call GSApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
-        dc = (ds.DS_displayType & DT_DISP_CLASS) >> DT_DISP_CLASS_OFFSET;
         if (dc != DC_COLOR_8 && dc != DC_GRAY_8 && dc != DC_CF_RGB) sRgb = 0;
     }
     @call GSColorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
@@ -1407,6 +1433,109 @@ RedrawRect(sword l, sword t, sword r, sword b)
     GrRestoreState(curGs);
 }
 
+/* Zeichenflaechen (Bitmaps) gegen das Flackern freigeben:
+ * GStates der Bitmaps schliessen, VM-Datei schliessen und aus
+ * dem Papierkorb loeschen. Beim naechsten Gebrauch legt
+ * BufInit sie neu an (etwa mit anderem Format nach Farbwechsel). */
+static void
+BufFree(void)
+{
+    if (sBandGs) GrDestroyBitmap(sBandGs, BMD_KILL_DATA);
+    if (sSmallGs) GrDestroyBitmap(sSmallGs, BMD_KILL_DATA);
+    sBandGs = sSmallGs = NullHandle;
+    sBandBm = sSmallBm = 0;
+    if (sBufFile) {
+        FilePushDir();
+        FileSetStandardPath(SP_WASTE_BASKET);
+        VMClose(sBufFile, FALSE);
+        FileDelete(sBufName);
+        FilePopDir();
+        sBufFile = 0;
+    }
+    sBufFailed = FALSE;
+}
+
+/* Zeichenflaechen anlegen, falls noch nicht da. Das Format passt
+ * zur Anzeige, damit das Kopieren schnell geht und die Farben
+ * genau wie direkt gemalt aussehen: 16 Farben -> 4 Bit, 256
+ * Farben -> 8 Bit, Echtfarben -> 24 Bit. Rueckgabe FALSE, wenn
+ * es nicht geht (zu wenig Speicher); dann wird wie frueher
+ * direkt gemalt. */
+static Boolean
+BufInit(void)
+{
+    BMFormat fmt;
+
+    if (sBandGs) return TRUE;
+    if (sBufFailed) return FALSE;
+    if (!sRgb) fmt = BMF_4BIT;
+    else if (sDispClass == DC_CF_RGB) fmt = BMF_24BIT;
+    else if (sDispClass == DC_COLOR_8 || sDispClass == DC_GRAY_8) fmt = BMF_8BIT;
+    else fmt = BMF_4BIT;
+
+    /* temporaere VM-Datei im Papierkorb; VMOpen haengt den
+     * erzeugten Dateinamen an den (leeren) Namen an */
+    memset(sBufName, 0, sizeof(sBufName));
+    FilePushDir();
+    FileSetStandardPath(SP_WASTE_BASKET);
+    sBufFile = VMOpen(sBufName, VMAF_FORCE_READ_WRITE, VMO_TEMP_FILE, 0);
+    FilePopDir();
+    if (!sBufFile) {
+        sBufFailed = TRUE;
+        return FALSE;
+    }
+    sBandBm = GrCreateBitmap(fmt, BUF_BAND_W, BUF_BAND_H, sBufFile, 0, &sBandGs);
+    sSmallBm = GrCreateBitmap(fmt, BUF_SMALL_W, BUF_SMALL_H, sBufFile, 0, &sSmallGs);
+    if (!sBandBm || !sSmallBm || !sBandGs || !sSmallGs) {
+        BufFree();
+        sBufFailed = TRUE;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Rechteck flackerfrei neu malen: erst unsichtbar in die
+ * passende Bitmap (verschoben, damit dieselben Koordinaten wie
+ * auf dem Bildschirm gelten), dann die Bitmap in einem Stueck
+ * auf den Bildschirm kopieren, mit Clip genau auf das Rechteck.
+ * Passt das Rechteck in keine Bitmap oder gibt es keine, wird
+ * wie bisher direkt gemalt (RedrawRect). curGs ist der
+ * Bildschirm-GState und ist danach wieder gesetzt. */
+static void
+BlitRect(sword l, sword t, sword r, sword b)
+{
+    GStateHandle  scr = curGs, bgs;
+    VMBlockHandle bm;
+
+    if (!BufInit()) {
+        RedrawRect(l, t, r, b);
+        return;
+    }
+    if (r - l <= BUF_SMALL_W && b - t <= BUF_SMALL_H) {
+        bgs = sSmallGs;
+        bm = sSmallBm;
+    } else if (r - l <= BUF_BAND_W && b - t <= BUF_BAND_H) {
+        bgs = sBandGs;
+        bm = sBandBm;
+    } else {
+        RedrawRect(l, t, r, b);
+        return;
+    }
+    /* unsichtbar in die Bitmap malen */
+    curGs = bgs;
+    GrSaveState(bgs);
+    GrApplyTranslation(bgs, MakeWWFixed(-l), MakeWWFixed(-t));
+    GrSetClipRect(bgs, PCT_REPLACE, l, t, r, b);
+    PaintRect(l, t, r, b);
+    GrRestoreState(bgs);
+    curGs = scr;
+    /* in einem Stueck auf den Bildschirm */
+    GrSaveState(scr);
+    GrSetClipRect(scr, PCT_REPLACE, l, t, r, b);
+    GrDrawHugeBitmap(scr, l, t, sBufFile, bm);
+    GrRestoreState(scr);
+}
+
 /* Direktes Zeichnen ausserhalb von MSG_VIS_DRAW vorbereiten:
  * eigenen GState fuer das Spielfeld anfordern und die
  * Verschiebung um orgX/orgY setzen, damit dieselben Koordinaten
@@ -1471,7 +1600,6 @@ RedrawStep(void)
 {
     word  x, y;
     byte  i, v;
-    sword ox, nx, l, r;
 
     /* Ohne GState nichts malen. Sonst das ganze Bild mit shown
      * vergleichen und nur geaenderte Koerner einzeln malen. */
@@ -1491,22 +1619,19 @@ RedrawStep(void)
      * von der alten bis zur neuen Lage. Sonst (erschienen,
      * verschwunden oder am Bandende umgebrochen) alte und neue
      * Lage getrennt neu malen. */
+    /* Gegen das Flackern: Steht oder stand irgendwo ein Eimer,
+     * wird das ganze Band unsichtbar in der Bitmap gemalt und in
+     * einem Stueck kopiert (BlitRect). Ohne Bitmap faellt BlitRect
+     * auf direktes Malen zurueck. */
     for (i = 0; i < SLOTS; i++) {
-        if (!drawnHad[i] && !sColor[i]) continue;
-        ox = drawnX[i];
-        nx = PIC_X + SlotX(i);
-        if (drawnHad[i] && sColor[i] && nx >= ox && nx - ox < 8) {
-            l = ox - 2;
-            r = nx + BK_W + 2;
-            RedrawRect(l, BK_AREA_T, r, BK_AREA_B);
-        } else {
-            if (drawnHad[i]) RedrawRect(ox - 2, BK_AREA_T, ox + BK_W + 2, BK_AREA_B);
-            if (sColor[i]) RedrawRect(nx - 2, BK_AREA_T, nx + BK_W + 2, BK_AREA_B);
+        if (drawnHad[i] || sColor[i]) {
+            BlitRect(CLIP_L, BK_AREA_T, CLIP_R, BK_AREA_B);
+            break;
         }
     }
     /* Zaehler nur bei geaenderter Belegung, dann GState
      * freigeben und Momentaufnahme fuer den naechsten Schritt. */
-    if (drawnBusy != sBusy) RedrawRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
+    if (drawnBusy != sBusy) BlitRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
     EndDirect();
     RememberBand();
 }
@@ -1518,9 +1643,18 @@ RedrawStep(void)
 static void
 RedrawBoard(void)
 {
+    byte r, c;
+
+    /* Feld fuer Feld ueber die kleine Bitmap (BlitRect), damit
+     * nicht erst die ganze Brettflaeche leer aufblitzt. */
     if (BeginDirect()) {
-        RedrawRect(PANEL_L, PANEL_T, PANEL_R, PANEL_B);
-        RedrawRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
+        for (r = 0; r < gRows; r++) {
+            for (c = 0; c < BCOLS; c++) {
+                sword x = BRD_X + c * CELL, y = BRD_Y + r * CELL;
+                BlitRect(x, y, x + CELL, y + CELL);
+            }
+        }
+        BlitRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
         EndDirect();
     }
     drawnBusy = sBusy;
@@ -1533,7 +1667,7 @@ RedrawCell(byte r, byte c)
 {
     sword x = BRD_X + c * CELL, y = BRD_Y + r * CELL;
     if (BeginDirect()) {
-        RedrawRect(x, y, x + CELL, y + CELL);
+        BlitRect(x, y, x + CELL, y + CELL);
         EndDirect();
     }
 }
@@ -1545,7 +1679,7 @@ RedrawHint(void)
 {
     if (BeginDirect()) {
         RedrawRect(0, HINT_Y - 2, PANEL_L - 4, VIEW_H);
-        RedrawRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
+        BlitRect(CNT_L - 3, CNT_T - 3, CNT_R + 3, CNT_B + 3);
         EndDirect();
     }
 }
@@ -1847,6 +1981,15 @@ HandleEvents(word ev)
     @send GSField::MSG_GS_GRAB();
 }
 
+/* Spielfeld wird unsichtbar (Fenster zu oder Programmende):
+ * Zeichenflaechen und ihre VM-Datei freigeben. Beim naechsten
+ * Zeichnen legt BufInit sie bei Bedarf neu an. */
+@method GSFieldClass, MSG_VIS_CLOSE
+{
+    BufFree();
+    @callsuper();
+}
+
 /* Hauptfenster nach vorn holen und der Ansicht Tastatur-Fokus
  * und Nachrichten-Ziel exklusiv geben. */
 @method GSFieldClass, MSG_GS_GRAB
@@ -1889,6 +2032,7 @@ HandleEvents(word ev)
 @method GSFieldClass, MSG_GS_SET_COLORS
 {
     sRgb = (selection == COL_RGB);
+    BufFree();                  /* Bitmaps im neuen Format anlegen */
     RedrawAll();
 }
 

@@ -72,7 +72,10 @@ sind dann unter *Spiel → Bild wählen* freigeschaltet.
 Das Bild hat 60 × 60 Sandkörner zu je 4 × 4 Punkten; die Vorlage in
 `levels.txt` ist 30 × 30, jeder Buchstabe wird zu 2 × 2 Körnern. Ein
 Schritt dauert 1/30 s. Gezeichnet werden pro Schritt nur die Körner, die
-sich geändert haben, und die Rahmen um die Eimer auf dem Band.
+sich geändert haben, und das Band. Band, Brettfelder und Zähler werden
+erst unsichtbar in eine Bitmap gemalt und dann in einem Stück kopiert –
+so flackert nichts (Bitmap-Format passend zur Anzeige: 4, 8 oder 24 Bit,
+in einer temporären VM-Datei im Papierkorb).
 
 ### Eigene Bilder
 
