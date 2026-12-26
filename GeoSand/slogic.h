@@ -22,14 +22,27 @@
  *
  ***********************************************************************/
 
+/* Lesehilfe: Die Oberflaeche (geosand.goc) laedt ein Level mit
+ * LoadLevel, schickt per SendBucket Eimer aufs Band und ruft
+ * 30-mal je Sekunde Step. Step bewegt das Band, laesst Eimer
+ * saugen und Sand fallen und meldet als EV_*-Bits, was passiert
+ * ist (Klang, Anzeige, Levelende). Gezeichnet wird hier nichts;
+ * SlotX sagt der Oberflaeche nur, wo ein Platz gerade steht. */
 #define GW          60          /* Bild: Koerner waagerecht */
 #define GH          60          /* Koerner senkrecht */
 #define ART         30          /* Vorlage im Level: 30 x 30, je 2 x 2 Koerner */
 #define GRAIN       4           /* Punkte je Korn */
 
+/* Das Bild ist ein Kornfeld von 60 x 60; die Levelvorlage ist
+ * 30 x 30 und wird beim Laden auf 2 x 2 Koerner je Punkt
+ * vergroessert. GRAIN = 4 Punkte je Korn macht das Bild
+ * 240 Punkte breit. Diese Zahlen haengen an Levelformat und
+ * Fenster; wer sie aendert, muss die Level neu erzeugen. */
 #define BCOLS       5           /* Brett */
 #define BROWS       6
 
+/* Das Brett unten rechts hat 5 Spalten und hoechstens 6 Zeilen;
+ * gRows sagt, wie viele Zeilen das geladene Level wirklich hat. */
 #define SLOTS       5           /* Plaetze auf dem Band */
 #define LOOP        320         /* Laenge des Bandes rundherum (Punkte) */
 #define SLOT_DIST   (LOOP / SLOTS)
@@ -39,8 +52,20 @@
 #define SUCK_RATE   2           /* Koerner je Schritt und Eimer */
 #define IDLE_LIMIT  (LOOP / BAND_SPEED + 20)   /* eine ganze Runde nichts */
 
+/* Das Band ist ein Kreis von LOOP = 320 Punkten mit SLOTS = 5
+ * Plaetzen im Abstand SLOT_DIST. bandPos ist die Lage des
+ * Kreises, SlotX rechnet daraus die Bildschirmstelle eines
+ * Platzes; VIS_OFF verschiebt den Nullpunkt so, dass Platz 0
+ * beim Start am linken Bildrand steht. BAND_SPEED und
+ * SUCK_RATE bestimmen das Tempo: 2 Punkte und bis zu 2 Koerner
+ * je Schritt. IDLE_LIMIT ist eine ganze Bandrunde plus
+ * Zuschlag - so lange darf nichts passieren, bevor Step das
+ * Level als festgefahren meldet. Die genauen Werte sind
+ * Erfahrungswerte ohne vermerkte Herleitung. */
 #define NUM_COLORS  15          /* Farben 1..15, 0 = leer */
 
+/* 15 Farben, weil die GEOS-Palette 16 Farben hat und 0 fuer
+ * leer frei bleiben muss. */
 /* Ereignisse eines Schritts */
 #define EV_POUR     0x0001      /* irgendwo floss Sand */
 #define EV_FULL     0x0002      /* ein Eimer ist voll */
@@ -48,6 +73,9 @@
 #define EV_STUCK    0x0008      /* nichts geht mehr */
 #define EV_GRAINS   0x0010      /* Koerner haben sich bewegt */
 
+/* EV_POUR und EV_GRAINS getrennt, weil die Oberflaeche fuer
+ * fliessenden Sand und fuer rutschende Koerner verschieden
+ * zeichnet/klingt; EV_STUCK ist die Festgefahren-Meldung. */
 /* Ergebnis von SendBucket */
 #define SEND_OK     0
 #define SEND_NOWAY  1           /* Eimer hat keinen Weg nach oben */
@@ -55,6 +83,9 @@
 
 /* ---------- Zustand ---------- */
 
+/* SendBucket unterscheidet die Ablehnungsgruende, damit die
+ * Oberflaeche dem Spieler sagen kann, ob der Eimer keinen Weg
+ * hat oder nur das Band voll ist. */
 byte  gGrid[GH][GW];            /* Farbe je Korn, 0 = leer */
 word  gGrains;                  /* Koerner im Bild */
 
@@ -65,6 +96,12 @@ byte  bOpen[BROWS][BCOLS];      /* Eimer hat Weg nach oben */
 word  bCap[BROWS][BCOLS];       /* Fassungsvermoegen */
 byte  gRows;                    /* Zeilen im Brett */
 
+/* Zustand in drei Gruppen: Bild (gGrid, gGrains), Brett
+ * (bColor/bWall/bIce/bOpen/bCap je Feld) und Band (sColor/
+ * sFill/sCap/sStream je Platz). bOpen wird von UpdateOpen
+ * gepflegt und nie von Hand gesetzt. sStream merkt die Spalte,
+ * aus der zuletzt Sand in diesen Eimer floss, damit die
+ * Oberflaeche den Strahl malen kann; -1 heisst kein Strahl. */
 word  bandPos;                  /* Lage des Bandes 0..LOOP-1 */
 byte  sColor[SLOTS];            /* Eimer auf dem Platz, 0 = frei */
 word  sFill[SLOTS], sCap[SLOTS];
@@ -73,9 +110,17 @@ byte  sBusy;                    /* belegte Plaetze */
 word  gIdle;                    /* Schritte ohne Bewegung */
 word  gSent;                    /* Eimer aufs Band geschickt */
 
+/* gIdle zaehlt Schritte ohne jede Bewegung, gSent die je aufs
+ * Band geschickten Eimer (Anzeige und Eis-Tauen haengen daran
+ * bzw. an SendBucket). */
 static word gRand = 1;
 
 static word
+/* Kleiner Zufall (LCG mit den ueblichen Konstanten 25173 und
+ * 13849) nur fuer die Fallrichtung der Koerner; genommen werden
+ * die hohen Bit. Kein Anspruch an Guete, nur Abwechslung, damit
+ * der Sand nicht immer gleich rutscht. Startwert fest 1: Der
+ * Ablauf ist damit wiederholbar, was dem Pruefstand hilft. */
 Rnd(void)
 {
     gRand = gRand * 25173U + 13849U;
@@ -87,6 +132,11 @@ Rnd(void)
 static const char colLetters[NUM_COLORS + 1] = " YGCPWRBOKNSDXTE";
 
 static byte
+/* colLetters bildet den Buchstaben der Levelvorlage auf die
+ * Farbnummer ab; die Reihenfolge ist die des Levelformats und
+ * darf nicht umsortiert werden, sonst faerben sich alle Level
+ * um. Das Leerzeichen an Stelle 0 steht fuer leer. Unbekannte
+ * Buchstaben geben 0 (leer) statt eines Fehlers. */
 ColorOf(char ch)
 {
     byte i;
@@ -101,6 +151,13 @@ ColorOf(char ch)
 /* Welche Eimer haben einen Weg nach oben? Freie Felder, die von der
  * oberen Kante aus erreichbar sind, und Eimer daneben. */
 static void
+/* UpdateOpen ist eine Flutfaerbung vom oberen Brettrand: Erst
+ * sind freie Felder der obersten Zeile erreichbar, dann waechst
+ * die erreichbare Flaeche ueber freie Nachbarn, bis sich nichts
+ * mehr aendert. Mauer, Eis und Eimer blockieren. Danach ist ein
+ * Eimer offen, wenn er oben steht oder an ein erreichbares
+ * freies Feld grenzt. Die einfache Wiederholung statt einer
+ * Warteschlange reicht, weil das Brett nur 5 x 6 Felder hat. */
 UpdateOpen(void)
 {
     byte reach[BROWS][BCOLS];
@@ -141,6 +198,8 @@ UpdateOpen(void)
 }
 
 static Boolean
+/* AnyOpen: Kann ueberhaupt noch ein Eimer nachkommen? Step
+ * braucht das fuer die Festgefahren-Erkennung. */
 AnyOpen(void)
 {
     byte r, c;
@@ -157,6 +216,16 @@ AnyOpen(void)
  * Feld: erstes Zeichen '.' frei, '#' Mauer, sonst Eimerfarbe;
  *       zweites Zeichen Eis: '0' keins, '1'..'9', 'A'..'Z' = 10..35 */
 static void
+/* LoadLevel liest erst das Brett (zwei Zeichen je Feld, bis zum
+ * '|'), dann das Bild. Die Zeilenzahl des Bretts folgt aus der
+ * Laenge vor dem Strich. Beim Bild wird jeder Vorlagenpunkt zu
+ * 2 x 2 Koernern; cnt[] zaehlt dabei die Koerner je Farbe.
+ * Danach wird die Kapazitaet jedes Eimers aus der Kornzahl
+ * seiner Farbe geteilt durch die Zahl ihrer Eimer bestimmt, der
+ * Rest geht einzeln an die ersten Eimer (seen[] zaehlt mit) -
+ * so fasst die Summe aller Eimer genau das Bild, kein Korn
+ * bleibt uebrig und keiner muss ueberlaufen. Zuletzt Band und
+ * Zaehler zuruecksetzen und bOpen neu bestimmen. */
 LoadLevel(const char *s)
 {
     word i, n, x, y, cnt[NUM_COLORS + 1], seen[NUM_COLORS + 1], num[NUM_COLORS + 1];
@@ -226,6 +295,10 @@ LoadLevel(const char *s)
 /* Linke Kante des Platzes auf dem Bildschirm, relativ zum linken
  * Bildrand (kann negativ oder > Bildbreite sein) */
 static sword
+/* SlotX: Stelle des Platzes i relativ zum linken Bildrand.
+ * Negativ oder groesser als die Bildbreite heisst: Der Eimer
+ * ist gerade ausserhalb des sichtbaren Bandstuecks unterwegs
+ * und saugt nicht (siehe Suck). */
 SlotX(byte i)
 {
     return (sword) ((bandPos + (word) i * SLOT_DIST) % LOOP) - VIS_OFF;
@@ -233,6 +306,14 @@ SlotX(byte i)
 
 /* Eimer aus dem Brett aufs Band */
 static byte
+/* SendBucket prueft erst Weg und freien Platz, waehlt dann den
+ * freien Platz, der als naechster links ins Bild kommt (kleinste
+ * Reststrecke d auf dem Kreis), damit der Eimer nicht erst eine
+ * fast ganze Runde leer mitfaehrt. Der Eimer verlaesst das
+ * Brett (Feld wird frei), alles Eis taut um eins ab und bOpen
+ * wird neu bestimmt, weil sich Wege geoeffnet haben koennen.
+ * gIdle faellt auf null: Ein neuer Eimer ist Fortschritt, auch
+ * wenn er noch nichts gesaugt hat. */
 SendBucket(byte r, byte c)
 {
     byte  i, best = SLOTS, rr, cc;
@@ -275,6 +356,14 @@ SendBucket(byte r, byte c)
  * wenn auch daneben frei ist - so rutscht nur die Oberflaeche ab und
  * das Bild sackt als Ganzes nach, statt sich zu mischen. */
 static Boolean
+/* Gravity laeuft von unten nach oben, damit ein Korn pro Schritt
+ * nur eine Zeile faellt und nicht in einem Durchlauf bis unten
+ * durchrutscht. Die Spaltenrichtung wechselt zufaellig je Zeile,
+ * sonst entstuende ein sichtbarer Links- oder Rechtsdrall.
+ * Schraeg geht es nur, wenn Ziel und Nachbarfeld frei sind:
+ * Nur die Oberflaeche rutscht ab, das Bild sackt als Ganzes
+ * nach, statt sich zu mischen. Rueckgabe: hat sich etwas bewegt
+ * (fuer EV_GRAINS und gIdle). */
 Gravity(void)
 {
     sword x, y, d, i, dir;
@@ -310,6 +399,14 @@ Gravity(void)
 
 /* Eimer saugt aus der untersten Reihe unter sich */
 static Boolean
+/* Suck nimmt bis zu SUCK_RATE Koerner der eigenen Farbe aus der
+ * untersten Bildzeile ueber dem Eimer. Gesucht wird von der
+ * Mitte nach aussen (k-Wechsel links/rechts), damit der Strahl
+ * moeglichst mittig ueber dem Eimer steht. Die Spalten c0..c1
+ * sind der Eimerbereich abzueglich eines kleinen Rands (2 bzw.
+ * 3 Punkte), damit kein Korn vom Nachbareimer genommen wird.
+ * Ist der Eimer voll, hoert das Saugen sofort auf; Step raeumt
+ * ihn dann ab. */
 Suck(byte i)
 {
     sword x0 = SlotX(i), c0, c1, mid, k, x, got = 0;
@@ -340,6 +437,15 @@ Suck(byte i)
 
 /* Ein Schritt: Band weiter, saugen, Sand faellt */
 static word
+/* Step-Reihenfolge: Band weiter, jeder Eimer saugt, volle
+ * Eimer verschwinden und geben ihren Platz frei, dann faellt
+ * der Sand nach. Erst danach die Endfragen: Bild leer heisst
+ * geschafft (EV_DONE, sofort zurueck). Festgefahren ist es,
+ * wenn eine ganze Runde nichts floss und kein Eimer mehr
+ * nachkommen kann, oder wenn gar kein Eimer auf dem Band ist
+ * und keiner offen ist - dann kann der Spieler nichts mehr tun.
+ * gIdle zaehlt nur, solange Eimer auf dem Band sind; ohne Eimer
+ * ist Warten kein Festfahren, der Spieler waehlt in Ruhe. */
 Step(void)
 {
     word ev = 0;
