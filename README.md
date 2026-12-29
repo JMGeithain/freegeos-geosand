@@ -1,4 +1,8 @@
-# GeoSand für FreeGEOS
+# GeoSand 1.0.3 für FreeGEOS
+
+**Version 1.0.3 (29. Dezember 2026):** Ursache der Schraffur beim wiederholten Info-Öffnen behoben: Der GString des Info-Logos fehlte die Endemarke `GSEndString()` (die Programmsymbole hatten sie schon). Minimal-App unter ISUI 1280×1024: ohne Endemarke 8/8 Varianten mit Artefakten ab dem 2. Öffnen, mit Endemarke zweimal 5× pixelgleich sauber, Logo sichtbar und transparent. Nur diese eine Zeile im Logo plus Versionsnummer geändert, sonst unverändert. Von Johannes auf seinem System bestätigt und hochgeladen.
+
+**Version 1.0.2 (28. Dezember 2026):** Im Info-Fenster steht jetzt zusätzlich „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Sonst unverändert gegenüber 1.0.1.
 
 Ein Bild aus buntem Sand – nach dem Vorbild der iPhone-Spiele
 **„Sand Loop“** und **„Cube Smash“**. Unten rechts stehen Eimer im Brett,
@@ -14,9 +18,15 @@ verstopft.
 
 ## Installation
 
-`fertig/geosand.geo` (oder `geosandec.geo`, die Fehlerprüf-Version) in den
-Ordner `WORLD` der FreeGEOS-Installation kopieren und im GeoManager
-„GeoSand“ starten.
+`fertig/geosand.geo` (35.094 Byte, normale Fassung) oder
+`fertig/geosandec.geo` (40.914 Byte, Fehlerprüf-/EC-Fassung) in den
+Ordner `WORLD` der FreeGEOS-Installation kopieren (nur eine der
+beiden) und im GeoManager „GeoSand“ starten.
+
+Dazu die echte Hilfe `fertig/GEOSANDH.000` (Langname „GeoSand Hilfe“,
+18.888 Byte) in den Ordner `USERDATA\HELP` kopieren. Dann öffnen
+**F1** und das „?“ in der Titelleiste dieselbe Hilfe
+(Inhaltsverzeichnis TOC).
 
 ## Spielregeln
 
@@ -101,3 +111,30 @@ Kennung `GSND`, Hersteller-ID 16506.
 
 ---
 2026 © by Möllerjaner – Johannes Möller, Syhra · Apache-2.0
+
+## F1-Hilfe (1.0.1, 25. Dezember 2026)
+
+Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei
+`fertig/GEOSANDH.000` („GeoSand Hilfe“, 18.888 Byte) erzeugt
+(Berkeley-Systemschrift). Sie gehört nach `USERDATA\HELP`; nur eine
+Sprachfassung mit demselben Langnamen darf dort liegen.
+
+In 1.0 löste F1 die Hilfe noch selbst per
+`HelpSendHelpNotification()` mit String-Literalen aus dem
+beweglichen, verwerfbaren DrawCode-Segment aus – wie GeoWeihnacht
+bis 1.3, wo F1 mit installierter Hilfedatei mit KR-09 abstürzte,
+während der Fragezeichen-Knopf dieselbe Hilfe sauber öffnete.
+1.0.1 löst die Hilfe gar nicht mehr selbst aus: F1 geht per
+`MSG_META_FUP_KBD_CHAR` an die Oberfläche, die sie über
+`ATTR_GEN_HELP_FILE` (Programmobjekt) und
+`ATTR_GEN_HELP_CONTEXT "TOC"` (Hauptfenster) öffnet – derselbe Weg
+wie der Fragezeichen-Knopf.
+
+Geprüft in FreeGEOS unter Basebox (800 × 600, Hilfe in
+`USERDATA\HELP`, normale und EC-Fassung, beide Builds 0 Warnungen/
+0 Fehler, Host-Prüfstand alle 12 Bilder lösbar): F1 öffnet die
+Hilfe, darin scrollen (Steuerung/Optionen), Contents, schließen,
+„?“ öffnet dieselbe Hilfe; danach Eimer aufs Band (1/5, Prozent
+läuft), Pause mit P, Info „Version 1.0.1“
+(`bilder/hilfe-f1.png`, farbkorrigiert). Noch nicht hochgeladen,
+Retest auf dem Zielsystem steht aus.

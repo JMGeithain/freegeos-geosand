@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   GeoSand 1.0 fuer FreeGEOS
+ *  PROJEKT:   GeoSand 1.0.3 fuer FreeGEOS
  *  DATEI:     geosand.goc
  *
  *  Ein Bild aus buntem Sand - nach dem Vorbild der iPhone-Spiele
@@ -13,6 +13,27 @@
  *  Alles liegt in einem Inhalt (GSFieldClass); pro Schritt werden nur
  *  die geaenderten Koerner und die Rahmen um die Eimer auf dem Band
  *  neu gemalt.
+ *
+ *  Version 1.0.1 (25. Dezember 2026): F1 loeste die Hilfe
+ *  noch selbst aus, wie GeoWeihnacht bis 1.3 - dort
+ *  stuerzte F1 mit KR-09 ab, sobald die Hilfedatei
+ *  installiert war, der Fragezeichen-Knopf oeffnete
+ *  dieselbe Hilfe dagegen sauber. Ursache: Der eigene
+ *  F1-Zweig rief HelpSendHelpNotification() mit den
+ *  String-Literalen "TOC" und HELP_FILE aus dem
+ *  beweglichen, verwerfbaren DrawCode-Segment auf.
+ *  Diese Routine alloziert zuerst ihren Benachrichti-
+ *  gungs-Block - dabei koennen bewegliche Ressourcen
+ *  verschoben werden - und kopiert die Texte erst
+ *  danach ueber die alten Zeiger; sie zeigen dann ins
+ *  Leere. Darum loest GeoSand die Hilfe jetzt gar
+ *  nicht mehr selbst aus: F1 geht wie eine unbekannte
+ *  Taste per MSG_META_FUP_KBD_CHAR an die Oberflaeche
+ *  weiter, die sie ueber ATTR_GEN_HELP_FILE (am
+ *  Programmobjekt) und ATTR_GEN_HELP_CONTEXT "TOC"
+ *  (am Hauptfenster) oeffnet - genau der Weg des
+ *  Fragezeichen-Knopfs. So gibt es nur noch eine
+ *  einzige Hilfe-Ausloesung und kein Doppel-Oeffnen.
  *
  *  SPDX-License-Identifier: Apache-2.0
  *  2026 (c) Johannes Moeller, Syhra
@@ -36,9 +57,12 @@
  */
 /* @include liest GOC-Definitionen (Klassen/Objekte) ein, #include
  * normale C-Kopfdateien: Timer, Zeichenketten, Eingabe-Konstanten,
- * GEOS.INI und Klang. helpCC bringt die Hilfe-Anbindung mit. */
+ * GEOS.INI und Klang. */
 @include <stdapp.goh>
-@include <Objects/helpCC.goh>
+/* helpCC.goh wird seit 1.0.1 nicht mehr gebraucht: Die
+ * Hilfe loest allein die Oberflaeche aus (siehe F1-Zweig
+ * in MSG_GS_KEY), das Programm ruft keine Hilfe-Routine
+ * mehr selbst auf. */
 #include <timer.h>
 #include <string.h>
 #include <input.h>
@@ -319,7 +343,7 @@
 @object GenInteractionClass GSAboutDialog = {
     GI_visMoniker = "Info \237ber GeoSand";
     GI_comp = @GSAboutLine1, @GSAboutLine2, @GSAboutLogoGlyph,
-              @GSAboutLine4, @GSAboutLine5, @GSAboutOK;
+              @GSAboutLine4, @GSAboutLine5, @GSAboutLine6, @GSAboutOK;
     GII_visibility = GIV_DIALOG;
     GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
     HINT_CENTER_CHILDREN_HORIZONTALLY;
@@ -327,10 +351,16 @@
     HINT_MINIMUM_SIZE = { SST_PIXELS | 220, 0, 0 };
 }
 @object GenGlyphClass GSAboutLine1 = { GI_visMoniker = "GeoSand"; }
-@object GenGlyphClass GSAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass GSAboutLine2 = { GI_visMoniker = "Version 1.0.3"; }
 @object GenGlyphClass GSAboutLogoGlyph = { GI_visMoniker = list { @MAboutLogo }; }
 @object GenGlyphClass GSAboutLine4 = { GI_visMoniker = "2026 \xa9 by M\x9allerjaner"; }
 @object GenGlyphClass GSAboutLine5 = { GI_visMoniker = "Johannes M\x9aller, Syhra"; }
+    /* KI-Zeile (Version 1.0.3, 28. Dezember 2026): Johannes will in
+       jedem Info-Fenster stehen haben, dass das Programm mit
+       Hilfe von KI programmiert wurde. Die Zeile steht als
+       eigene Glyphe vor dem OK-Knopf; das Fenster waechst um
+       eine Zeile, Logo und uebrige Zeilen bleiben unveraendert. */
+    @object GenGlyphClass GSAboutLine6 = { GI_visMoniker = "Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)"; }
 @object GenTriggerClass GSAboutOK = {
     GI_visMoniker = @VMO_CANCEL, "OK";
     GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
@@ -2125,7 +2155,29 @@ HandleEvents(word ev)
             else Send(sCurR, sCurC);
             return;
         case VC_F1:
-            if (first) HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
+            /* Hilfe NICHT selbst ausloesen (1.0.1): Bis 1.0
+             * stand hier HelpSendHelpNotification() mit den
+             * Literalen "TOC" und HELP_FILE. Diese Routine
+             * alloziert zuerst ihren Block - bewegliche
+             * Ressourcen koennen dabei wandern - und kopiert
+             * die Texte erst danach ueber die alten Zeiger.
+             * MSG_GS_KEY liegt aber im beweglichen,
+             * verwerfbaren DrawCode-Segment, die Zeiger
+             * zeigten nach dem Verschieben ins Leere und
+             * F1 konnte mit KR-09 abstuerzen, sobald eine
+             * Hilfedatei da war (so bei GeoWeihnacht 1.3).
+             * Der Fragezeichen-Knopf ging immer, weil die
+             * Oberflaeche die Hilfe selbst oeffnet. Darum
+             * F1 jetzt wie eine unbekannte Taste nach oben
+             * weiterreichen (nur beim ersten Druck, nicht
+             * bei Wiederholung): Die Oberflaeche findet
+             * ueber ATTR_GEN_HELP_CONTEXT "TOC" am Haupt-
+             * fenster und ATTR_GEN_HELP_FILE am Programm-
+             * objekt dieselbe Hilfe - ein Weg fuer F1 und
+             * Fragezeichen, kein Doppel-Oeffnen. */
+            if (first)
+                @send GSContent::MSG_META_FUP_KBD_CHAR(character,
+                                                       flags, state);
             return;
         case VC_F2:
             if (first) StartLevel(sLevel);

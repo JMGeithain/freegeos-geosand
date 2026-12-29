@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   GeoSand 1.0 fuer FreeGEOS
+#  PROJEKT:   GeoSand 1.0.3 fuer FreeGEOS
 #  DATEI:     geosand.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################
