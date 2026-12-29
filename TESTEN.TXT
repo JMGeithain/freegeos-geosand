@@ -1,0 +1,24 @@
+GeoSand 1.0.3 testen
+=====================
+
+INSTALLATION
+  fertig\geosand.geo (35.094 Byte) ODER fertig\geosandec.geo
+  (40.914 Byte, EC) nach WORLD kopieren - nur eine Fassung.
+  Dazu fertig\GEOSANDH.000 (GeoSand Hilfe, 18.888 Byte)
+  nach USERDATA\HELP kopieren.
+
+TEST (Reihenfolge einhalten, bei Fehler hier stoppen und
+Fehlercode/Screenshot melden)
+  1. GeoSand starten, ins Bild klicken, F1 druecken: Hilfe
+     oeffnet sich, kein Absturz (KR-09-Gefahr in 1.0).
+  2. In der Hilfe bis Steuerung/Optionen scrollen, Contents,
+     Hilfe schliessen.
+  3. "?" oben rechts: dieselbe Hilfe, wieder schliessen.
+  4. Einen offenen Eimer anklicken: Er geht aufs Band (1/5)
+     und fuellt sich. P = Pause, P = weiter.
+  5. Datei > Info ueber GeoSand: Version 1.0.3, OK schliesst.
+   Darunter muss stehen: "Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)". ESC und OK schliessen.
+  6. GeoSand schliessen.
+
+In Basebox (800x600, normal und EC) so geprueft am
+25.12.2026; auf dem Zielsystem steht der Test noch aus.

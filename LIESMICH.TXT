@@ -1,4 +1,4 @@
-GEOSAND 1.0 FöR FREEGEOS
+GEOSAND 1.0.3 FöR FREEGEOS
 ========================
 
 Ein Bild aus buntem Sand - nach dem Vorbild der iPhone-Spiele
@@ -7,9 +7,18 @@ jeder Eimer saugt den Sand seiner Farbe aus der untersten Reihe des
 Bildes. Ist das Bild leer, ist es geschafft.
 
 INSTALLATION
-  geosand.geo (oder geosandec.geo, die FehlerprÅf-Version) in den
-  Ordner WORLD der FreeGEOS-Installation kopieren, FreeGEOS starten und
-  im GeoManager "GeoSand" îffnen.
+  geosand.geo (35.094 Byte) oder geosandec.geo (40.914 Byte,
+  FehlerprÅf-Version) in den Ordner WORLD kopieren (nur eine),
+  FreeGEOS starten und im GeoManager "GeoSand" îffnen.
+  Dazu GEOSANDH.000 (GeoSand Hilfe, 18.888 Byte) aus fertig\
+  nach USERDATA\HELP kopieren: F1 und "?" îffnen die Hilfe.
+
+NEU IN 1.0.1
+  F1 lîst die Hilfe nicht mehr selbst aus (Absturzgefahr
+  KR-09 wie bei GeoWeihnacht 1.3), sondern geht an die
+  OberflÑche (Inhaltsverzeichnis TOC). GeprÅft in Basebox,
+  normal und EC: F1, Scrollen, Contents, Schlie·en, "?",
+  Eimer aufs Band, Pause, Info 1.0.1.
 
 REGELN
   Offene Eimer   (mit ôffnung) haben einen Weg nach oben - anklicken
@@ -40,4 +49,9 @@ MENöS
 
 GEOS.INI  [GeoSand]  Level, Ton, Farben
 
+Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)
 2026 (c) by Mîllerjaner - Johannes Mîller, Syhra
+
+TESTEN: F1 drÅcken (Hilfe muss îffnen, kein Absturz),
+Themen durchscrollen, Hilfe schlie·en, "?" prÅfen, dann
+einen offenen Eimer anklicken. Bei Fehler hier stoppen.
