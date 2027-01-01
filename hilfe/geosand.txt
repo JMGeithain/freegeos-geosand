@@ -1,0 +1,35 @@
+# TOC | GeoSand – Hilfe
+Ein Bild aus buntem Sand, wie „Sand Loop“ und „Cube Smash“ auf dem iPhone. Hol den ganzen Sand mit Eimern aus dem Bild!
+> Ziel -> Ziel
+> Das Brett -> Brett
+> Das Band -> Band
+> Steuerung -> Steuerung
+> Bild wählen und Optionen -> Optionen
+
+# Ziel | Ziel
+Unter dem Bild läuft ein Band mit fünf Plätzen im Kreis. Jeder Eimer auf dem Band saugt den Sand seiner Farbe aus der untersten Reihe des Bildes; der Sand darüber rutscht nach. Ist das Bild leer, ist es geschafft.
+**Tipp:** Schick zuerst die Farben, die unten im Bild liegen! Eimer, deren Sand noch weit oben liegt, belegen nur einen Platz.
+
+# Brett | Das Brett
+* **Offener Eimer** (man sieht die Öffnung): anklicken, dann geht er aufs Band
+* **Umgedrehter Eimer:** hat noch keinen Weg nach oben; erst müssen die Eimer davor weg
+* **Mauer:** versperrt den Weg
+* **Eis mit Zahl:** taut mit jedem Eimer, der aufs Band geht, um eins ab und gibt dann den Eimer darunter frei
+
+# Band | Das Band
+Die Anzeige n/5 zeigt, wie viele Plätze belegt sind. Unter jedem Eimer steht, wie voll er ist. Bei 100 % verschwindet er und macht Platz.
+Alle Eimer einer Farbe fassen zusammen genau so viel Sand, wie im Bild von dieser Farbe liegt.
+Haben alle fünf Eimer auf dem Band nichts mehr zu tun, ist das Band verstopft.
+
+# Steuerung | Steuerung
+* **Mausklick auf Eimer:** aufs Band schicken
+* **Pfeiltasten:** Eimer im Brett wählen
+* **Leertaste, Eingabe:** gewählten Eimer schicken, im Kasten: weiter
+* **P oder Esc:** Pause
+* **F2 oder R:** Bild von vorn
+
+# Optionen | Bild wählen und Optionen
+Jedes erreichte Bild bleibt freigeschaltet. Du findest es im Menü **Spiel** unter **Bild wählen**.
+* **Ton an:** Klänge ein oder aus
+* **16 Farben:** für VGA-Treiber mit 16 Farben
+* **Echtfarben (RGB):** für 256 Farben und mehr; jedes Sandkorn hat eine leicht eigene Tönung

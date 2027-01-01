@@ -114,9 +114,9 @@ Kennung `GSND`, Hersteller-ID 16506.
 
 ## F1-Hilfe (1.0.1, 25. Dezember 2026)
 
-Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei
+Aus `hilfe/geosand.txt` wurde die compilierte Hilfedatei
 `fertig/GEOSANDH.000` („GeoSand Hilfe“, 18.888 Byte) erzeugt
-(Berkeley-Systemschrift). Sie gehört nach `USERDATA\HELP`; nur eine
+(mit `tools/hilfe.py`; Inhaltsverzeichnis mit blauen Pfeilen). Sie gehört nach `USERDATA\HELP`; nur eine
 Sprachfassung mit demselben Langnamen darf dort liegen.
 
 In 1.0 löste F1 die Hilfe noch selbst per
